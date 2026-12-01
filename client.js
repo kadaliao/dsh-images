@@ -2429,19 +2429,46 @@ window.__ModuleLoader__.load({
       const [category, setCategory] = useState('');
       const [origin, setOrigin] = useState('');
       const [dragging, setDragging] = useState(false);
+      const all = Array.isArray(data?.recipes) ? data.recipes : [];
+      const remoteSources = (data?.sources ?? []).filter((s) => s.kind === 'remote');
+      const sourceChipLabel = (s) => {
+        const title = s.title && typeof s.title === 'object' ? pickText(s.title, lang) : s.title;
+        if (title) return title;
+        return String(s.url || '')
+          .replace(/^https?:\/\//, '')
+          .replace(/^[^/]+\//, '')
+          .replace(/^by-type\//, '')
+          .replace(/\.json$/, '')
+          .slice(0, 32);
+      };
+      // With a category chosen, only the sources that actually have that kind are offered.
+      const typeSources = category === '' ? [] : remoteSources.filter((s) => all.some((r) => r.category === category && isRemote(r.ref) && r.ref.startsWith(s.key + ':')));
+      const origins = category
+        ? [
+            ['', t('originAll')],
+            ['builtin', t('originBuiltin')],
+            ['mine', t('originMine')],
+            ...typeSources.map((s) => [`src:${s.key}`, sourceChipLabel(s)]),
+          ]
+        : [
+            ['', t('originAll')],
+            ['builtin', t('originBuiltin')],
+            ['mine', t('originMine')],
+            ...(remoteSources.length > 0 ? [['remote', t('originCommunity')]] : []),
+          ];
+      const byOrigin = all.filter((r) => {
+        if (origin === '') return true;
+        if (origin === 'builtin') return r.origin === 'builtin';
+        if (origin === 'mine') return r.origin === 'mine';
+        if (origin.startsWith('src:')) return isRemote(r.ref) && r.ref.startsWith(origin.slice(4) + ':');
+        return isRemote(r.ref);
+      });
+      // The category row reflects every recipe, not the chosen source, so choosing
+      // a source never makes the row disappear or shrink.
+      const present = CATEGORY_ORDER.filter((c) => all.some((r) => r.category === c));
+      const shown = orderRecipes(byOrigin.filter((r) => (category === '' || r.category === category) && matches(r, query)));
       if (failed) return h('div', { style: { padding: 24, color: C.faint } }, t('recipesUnavailable'));
       if (data === null) return h('div', { style: { padding: 24, color: C.faint } }, '…');
-      const all = Array.isArray(data.recipes) ? data.recipes : [];
-      const remoteSources = (data.sources ?? []).filter((s) => s.kind === 'remote');
-      const origins = [
-        ['', t('originAll')],
-        ['builtin', t('originBuiltin')],
-        ['mine', t('originMine')],
-        ...(remoteSources.length > 0 ? [['remote', t('originCommunity')]] : []),
-      ];
-      const byOrigin = all.filter((r) => origin === '' || (origin === 'remote' ? isRemote(r.ref) : r.origin === origin));
-      const present = CATEGORY_ORDER.filter((c) => byOrigin.some((r) => r.category === c));
-      const shown = orderRecipes(byOrigin.filter((r) => (category === '' || r.category === category) && matches(r, query)));
 
       let empty = null;
       if (shown.length === 0) {
@@ -2469,12 +2496,12 @@ window.__ModuleLoader__.load({
           }),
           h('span', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, origins.map(([key, label]) => h(Chip, { key: key || 'all', active: origin === key, onClick: () => setOrigin(key), 'data-dsh-images-origin': key || 'all' }, label))),
         ),
-        present.length > 1
+        present.length > 0
           ? h(
               'div',
               { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-              h(Chip, { active: category === '', onClick: () => setCategory('') }, t('catAll')),
-              present.map((c) => h(Chip, { key: c, active: category === c, onClick: () => setCategory(category === c ? '' : c), 'data-dsh-images-category': c }, t(`cat_${c}`))),
+              h(Chip, { active: category === '', onClick: () => { setCategory(''); setOrigin(''); } }, t('catAll')),
+              present.map((c) => h(Chip, { key: c, active: category === c, onClick: () => { setCategory(category === c ? '' : c); setOrigin(''); }, 'data-dsh-images-category': c }, t(`cat_${c}`))),
             )
           : null,
       );
