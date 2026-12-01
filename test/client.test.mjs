@@ -37,6 +37,9 @@ function fakeReact() {
       };
       return [slots[index], set];
     },
+    useMemo(factory) {
+      return factory();
+    },
     cleanups: [],
     useEffect(effect, deps) {
       const index = cursor++;
@@ -55,7 +58,7 @@ function fakeReact() {
     if (typeof type === 'function') return type({ ...(props ?? {}), ...(kids.length ? { children: kids.length === 1 ? kids[0] : kids } : {}) });
     return { type, props: props ?? {}, children: kids };
   };
-  const react = { createElement, useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect };
+  const react = { createElement, useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect, useMemo: hooks.useMemo };
   allHooks.push(hooks);
   return { React: react, hooks };
 }
