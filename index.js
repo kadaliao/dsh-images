@@ -1374,9 +1374,7 @@ function mountRecipeRoutes(scope, webServer, library, store) {
     const { coverFile, coverFrom, ...rest } = r;
     const cover = hasCover(r);
     const version = String(coverFile ?? r.cover ?? '').length + (r.updatedAt ?? 0);
-    // Only local covers (mine/builtin) have a file to measure; remote covers are
-    // loaded by the browser from coverUrl, so skip a filesystem stat for every one.
-    const dims = cover && (r.origin === 'mine' || r.origin === 'builtin') ? coverSizeOf(r) : null;
+    const dims = cover ? coverSizeOf(r) : null;
     return {
       ...rest,
       ...(cover ? { coverUrl: `${COVER_ROUTE}/${encodeURIComponent(r.ref)}?v=${version}` } : {}),
