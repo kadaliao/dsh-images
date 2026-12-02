@@ -2447,31 +2447,38 @@ window.__ModuleLoader__.load({
       }, [query, category, origin]);
       const all = useMemo(() => (Array.isArray(data?.recipes) ? data.recipes : []), [data]);
       const remoteSources = useMemo(() => (data?.sources ?? []).filter((s) => s.kind === 'remote'), [data]);
+      // "Community" is every remote source; with several of them, each is also offered by its name.
+      const origins = [
+        ['', t('originAll')],
+        ['builtin', t('originBuiltin')],
+        ['mine', t('originMine')],
+        ...(remoteSources.length > 0 ? [['remote', t('originCommunity')]] : []),
+        ...(remoteSources.length > 1 ? remoteSources.map((s) => [s.key, (s.title && pickText(s.title, lang)) || (s.default ? t('communityDefault') : s.repo || String(s.url ?? '').replace(/^https:\/\//, ''))]) : []),
+      ];
+      // A source that has since been removed is no longer a choice.
+      const chosen = origins.some(([key]) => key === origin) ? origin : '';
       const byOrigin = useMemo(
-        () => all.filter((r) => origin === '' || (origin === 'remote' ? isRemote(r.ref) : r.origin === origin)),
-        [all, origin],
+        () => all.filter((r) => chosen === '' || (chosen === 'remote' ? isRemote(r.ref) : r.origin === chosen)),
+        [all, chosen],
       );
-      const present = useMemo(() => CATEGORY_ORDER.filter((c) => byOrigin.some((r) => r.category === c)), [byOrigin]);
+      // The kinds the chosen source has, and the chosen kind whether it has it or not, so
+      // changing the source never takes away the chip that clears the kind.
+      const present = useMemo(() => CATEGORY_ORDER.filter((c) => c === category || byOrigin.some((r) => r.category === c)), [byOrigin, category]);
       const shown = useMemo(
         () => orderRecipes(byOrigin.filter((r) => (category === '' || r.category === category) && matches(r, query))),
         [byOrigin, category, query],
       );
       if (failed) return h('div', { style: { padding: 24, color: C.faint } }, t('recipesUnavailable'));
       if (data === null) return h('div', { style: { padding: 24, color: C.faint } }, '…');
-      const origins = [
-        ['', t('originAll')],
-        ['builtin', t('originBuiltin')],
-        ['mine', t('originMine')],
-        ...(remoteSources.length > 0 ? [['remote', t('originCommunity')]] : []),
-      ];
 
       let empty = null;
       if (shown.length === 0) {
         if (query !== '' || category !== '') empty = t('recipesNoMatch');
-        else if (origin === 'mine') empty = t('mineEmpty');
-        else if (origin === 'remote') {
-          const broken = remoteSources.find((s) => s.error);
-          empty = broken && !remoteSources.some((s) => s.count > 0) ? t('communityUnreachable', { reason: broken.error }) : t('communityEmpty');
+        else if (chosen === 'mine') empty = t('mineEmpty');
+        else if (chosen !== '' && chosen !== 'builtin') {
+          const scope = chosen === 'remote' ? remoteSources : remoteSources.filter((s) => s.key === chosen);
+          const broken = scope.find((s) => s.error);
+          empty = broken && !scope.some((s) => s.count > 0) ? t('communityUnreachable', { reason: broken.error }) : t('communityEmpty');
         } else empty = t('recipesEmpty');
       }
 
@@ -2489,9 +2496,9 @@ window.__ModuleLoader__.load({
             onChange: (e) => setDraftQuery(e.target.value),
             style: { ...inputStyle, width: 'min(280px, 100%)', padding: '6px 11px', fontSize: 12.5 },
           }),
-          h('span', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, origins.map(([key, label]) => h(Chip, { key: key || 'all', active: origin === key, onClick: () => setOrigin(key), 'data-dsh-images-origin': key || 'all' }, label))),
+          h('span', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, origins.map(([key, label]) => h(Chip, { key: key || 'all', active: chosen === key, onClick: () => setOrigin(key), 'data-dsh-images-origin': key || 'all' }, label))),
         ),
-        present.length > 1
+        present.length > 1 || category !== ''
           ? h(
               'div',
               { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
