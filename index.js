@@ -800,7 +800,9 @@ export function buildRecipesTool(library, store) {
       await library.ensure(3000);
       const query = String(args.query ?? '').trim();
       let list = library.all();
-      if (CATEGORIES.includes(String(args.category ?? ''))) list = list.filter((r) => r.category === args.category);
+      // One of the built-in categories, or one some source uses; anything else is not a filter.
+      const category = String(args.category ?? '').trim().toLowerCase();
+      if (CATEGORIES.includes(category) || (category !== '' && list.some((r) => r.category === category))) list = list.filter((r) => r.category === category);
       const found = query ? searchRecipes(list, query) : list;
       const limit = Math.min(30, Math.max(1, Number(args.limit) || 12));
       return { ok: true, action, query, total: found.length, recipes: found.slice(0, limit).map((r) => ({ ref: r.ref, line: recipeLine(r) })) };
@@ -842,7 +844,7 @@ export function buildRecipesTool(library, store) {
     name: RECIPES_TOOL,
     description:
       'The recipes (玩法) of the Images plugin: tested prompt templates for generate_image, in the categories ' +
-      `${CATEGORIES.join(', ')} — built-in ones, the user's own, and community ones. ` +
+      `${CATEGORIES.join(', ')} — built-in ones, the user's own, and community ones (a community source may sort its recipes into categories of its own; a result names its category in brackets). ` +
       'search: find recipes by words in any language ("magazine cover", "手绘", "figurine"), or list them, optionally by category. ' +
       'get: one recipe in full (its template, blanks, inputs, parameters, credit); `image:<id>` gives a gallery picture\'s own prompt and settings as a recipe. ' +
       'save: keep a recipe you wrote as the user\'s own ("save this as a recipe", "turn picture X into a reusable recipe": generalize its prompt with {{blank}} placeholders, give every blank a default, and pass fromImage to use that picture as the cover). ' +
@@ -852,7 +854,7 @@ export function buildRecipesTool(library, store) {
     parameters: {
       action: { type: 'string', enum: ['search', 'get', 'save', 'update', 'import'], required: true, description: 'What to do.' },
       query: { type: 'string', description: 'search: words to look for. Leave out to list.' },
-      category: { type: 'string', enum: CATEGORIES, description: 'search: only this category.' },
+      category: { type: 'string', description: 'search: only this category: one of those above, or one a community source uses.' },
       limit: { type: 'integer', description: 'search: how many to return (default 12, at most 30).' },
       ref: { type: 'string', description: 'get: the recipe\'s ref. update: the ref of the user\'s recipe to change (`mine:…`).' },
       recipe: {

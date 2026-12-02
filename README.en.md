@@ -133,7 +133,9 @@ A recipe (玩法) is a tested prompt template with a few blanks, the size or ani
 with, and credit to whoever made it. The panel's **Recipes** tab lists them as cards with a cover, a
 search box and filters by kind (photo, hand-drawn, magazine & poster, infographic, 3D, sticker &
 GIF, illustration, product, comic) and by origin (built-in, mine, community; with more than one
-community source, each source too).
+community source, each source too). A community source can use kinds of its own: a recipe whose
+`category` is a lowercase slug (`portrait`, `fine-art`, up to 32 characters) keeps it, and the kinds
+row gets a chip for it.
 
 Open one to see its cover, what it needs and where it came from. Fill in its blanks (each shows its
 default), add anything else you want, and press **Start a conversation with it**: a new conversation

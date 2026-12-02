@@ -1309,3 +1309,61 @@ test('several community sources are each a filter, and changing the source keeps
     delete globalThis.localStorage;
   }
 });
+
+test('a category of a source\'s own gets a chip, a name and a tint, and stays a choice when the recipe is edited', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const stored = new Map([['dsh-images:tab', 'recipes']]);
+  globalThis.localStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) };
+  const base = { summary: {}, tags: [], inputs: [], slots: [], params: {}, uses: 0, stats: {} };
+  const recipes = [
+    { ...base, ref: 'builtin:fig', origin: 'builtin', id: 'fig', title: { en: 'Fig' }, category: 'photo', prompt: 'p' },
+    { ...base, ref: 'mine:head', origin: 'mine', id: 'head', title: { en: 'Head' }, category: 'portrait', prompt: 'p', createdAt: 1 },
+    { ...base, ref: 'community:oil', origin: 'community', id: 'oil', title: { en: 'Oil' }, category: 'fine-art' },
+    { ...base, ref: 'community:comic', origin: 'community', id: 'comic', title: { en: 'Strip' }, category: 'comic' },
+  ];
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith('/__dsh_images/recipes')) return { ok: true, json: async () => ({ ok: true, sources: [{ key: 'builtin', kind: 'builtin', count: 1 }, { key: 'mine', kind: 'mine', count: 1 }, { key: 'community', kind: 'remote', default: true, count: 2 }], recipes }) };
+    return { ok: true, json: async () => ({ items: [], hasMore: false, total: 0 }) };
+  };
+  try {
+    hooks.reset();
+    panel({});
+    await flush();
+    await flush();
+    const render = () => {
+      hooks.rewind();
+      return panel({});
+    };
+    const marked = (tree, attr) => findAll(tree, (n) => n.props[attr] !== undefined).map((n) => n.props[attr]);
+
+    let tree = render();
+    // The built-in ones in their order, then the source's own by name, each named from its slug.
+    assert.deepEqual(marked(tree, 'data-dsh-images-category'), ['photo', 'comic', 'fine-art', 'portrait']);
+    const chip = (key) => collect(findAll(tree, (n) => n.props['data-dsh-images-category'] === key)[0]).join('');
+    assert.deepEqual([chip('photo'), chip('fine-art'), chip('portrait')], ['Photo', 'Fine art', 'Portrait']);
+    findAll(tree, (n) => n.props['data-dsh-images-category'] === 'fine-art')[0].props.onClick();
+    tree = render();
+    assert.deepEqual(marked(tree, 'data-dsh-images-recipe'), ['community:oil']);
+    // Its placeholder cover is one of the nine tints, and the same one every time.
+    const gradient = () => findAll(findAll(render(), (n) => n.props['data-dsh-images-recipe'] === 'community:oil')[0], (n) => /gradient/.test(String(n.props.style?.background ?? '')))[0].props.style.background;
+    assert.match(gradient(), /linear-gradient/);
+    assert.equal(gradient(), gradient());
+    findAll(tree, (n) => n.props['data-dsh-images-category'] === 'fine-art')[0].props.onClick();
+
+    // Editing one of the user's own: its category is among the choices, after the built-in nine.
+    findAll(render(), (n) => n.props['data-dsh-images-recipe'] === 'mine:head')[0].props.onClick();
+    tree = render();
+    assert.match(collect(tree).join(' '), /Portrait/);
+    findAll(tree, (n) => n.type === 'button' && collect(n).join('') === 'Edit')[0].props.onClick();
+    tree = render();
+    const select = findAll(tree, (n) => n.type === 'select' && n.props.value === 'portrait')[0];
+    const options = findAll(select, (n) => n.type === 'option').map((n) => n.props.value);
+    assert.equal(options.length, 10);
+    assert.deepEqual(options.slice(-2), ['comic', 'portrait']);
+  } finally {
+    delete globalThis.localStorage;
+  }
+});

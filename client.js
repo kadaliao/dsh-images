@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'images';
     // This client half's version; test/updates.test.mjs keeps it equal to package.json.
-    const VERSION = '0.9.1';
+    const VERSION = '0.10.0';
     // The version and GitHub link beside the panel's title, from the shared update block once apply(ctx) has run.
     let About = null;
     const TOOL_NAME = 'generate_image';
@@ -2007,7 +2007,19 @@ window.__ModuleLoader__.load({
       product: ['#e0c3fc', '#8ec5fc', '#1f2a4a'],
       comic: ['#ffecd2', '#fcb69f', '#4a2a1a'],
     };
-    const tintOf = (category) => CATEGORY_TINT[category] ?? CATEGORY_TINT.illustration;
+    const TINTS = Object.values(CATEGORY_TINT);
+    /** A category's tint. A source's own category takes one of the nine, always the same one. */
+    const tintOf = (category) => {
+      const name = String(category ?? '');
+      if (CATEGORY_TINT[name] || name === '') return CATEGORY_TINT[name] ?? CATEGORY_TINT.illustration;
+      let sum = 0;
+      for (const ch of name) sum = (sum * 31 + ch.codePointAt(0)) % 9973;
+      return TINTS[sum % TINTS.length];
+    };
+    /** A category's name: translated for the built-in ones, a source's own slug as words ("fine-art" is "Fine art"). */
+    const categoryLabel = (t, category) => (CATEGORY_TINT[category] ? t(`cat_${category}`) : String(category ?? '').replace(/-+/g, ' ').replace(/^./, (ch) => ch.toUpperCase()));
+    /** The categories to offer: the built-in ones that are in `seen`, in their order, then a source's own by name. */
+    const categoriesIn = (seen) => [...CATEGORY_ORDER.filter((c) => seen.has(c)), ...[...seen].filter((c) => c && !CATEGORY_ORDER.includes(c)).sort()];
     const COMMUNITY_HOME = 'https://github.com/kadaliao/dsh-images-recipes';
     const TAB_KEY = 'dsh-images:tab';
     const SLOT_RE = /\{\{\s*([A-Za-z][A-Za-z0-9_]{0,31})\s*\}\}/g;
@@ -2463,7 +2475,7 @@ window.__ModuleLoader__.load({
       );
       // The kinds the chosen source has, and the chosen kind whether it has it or not, so
       // changing the source never takes away the chip that clears the kind.
-      const present = useMemo(() => CATEGORY_ORDER.filter((c) => c === category || byOrigin.some((r) => r.category === c)), [byOrigin, category]);
+      const present = useMemo(() => categoriesIn(new Set([...byOrigin.map((r) => r.category), category])), [byOrigin, category]);
       const shown = useMemo(
         () => orderRecipes(byOrigin.filter((r) => (category === '' || r.category === category) && matches(r, query))),
         [byOrigin, category, query],
@@ -2503,7 +2515,7 @@ window.__ModuleLoader__.load({
               'div',
               { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
               h(Chip, { active: category === '', onClick: () => setCategory('') }, t('catAll')),
-              present.map((c) => h(Chip, { key: c, active: category === c, onClick: () => setCategory(category === c ? '' : c), 'data-dsh-images-category': c }, t(`cat_${c}`))),
+              present.map((c) => h(Chip, { key: c, active: category === c, onClick: () => setCategory(category === c ? '' : c), 'data-dsh-images-category': c }, categoryLabel(t, c))),
             )
           : null,
       );
@@ -2700,7 +2712,7 @@ window.__ModuleLoader__.load({
         });
 
       const meta = [
-        t(`cat_${recipe.category}`),
+        categoryLabel(t, recipe.category),
         recipe.params?.size && recipe.params.size !== 'auto' ? recipe.params.size.replace('x', '×') : null,
         recipe.params?.frames ? `GIF · ${t('frames', { n: recipe.params.frames })}` : null,
         recipe.uses ? t('usedTimes', { n: recipe.uses }) : null,
@@ -2753,7 +2765,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { key: 'row', style: { display: 'flex', gap: 10 } },
-            h('label', { style: { ...field, flex: 1 } }, h('span', { style: labelStyle }, t('editCategory')), h('select', { value: editing.category, onChange: (e) => set({ category: e.target.value }), style: inputStyle }, CATEGORY_ORDER.map((c) => h('option', { key: c, value: c }, t(`cat_${c}`))))),
+            h('label', { style: { ...field, flex: 1 } }, h('span', { style: labelStyle }, t('editCategory')), h('select', { value: editing.category, onChange: (e) => set({ category: e.target.value }), style: inputStyle }, categoriesIn(new Set([...CATEGORY_ORDER, editing.category])).map((c) => h('option', { key: c, value: c }, categoryLabel(t, c))))),
             h('label', { style: { ...field, flex: 1 } }, h('span', { style: labelStyle }, t('size')), h('select', { value: editing.size, onChange: (e) => set({ size: e.target.value }), style: inputStyle }, ['1024x1024', '1536x1024', '1024x1536', 'auto'].map((sz) => h('option', { key: sz, value: sz }, sz === 'auto' ? t('auto') : sz.replace('x', '×'))))),
           ),
           h(
@@ -2800,7 +2812,7 @@ window.__ModuleLoader__.load({
             { key: 'preview', 'data-dsh-images-share-preview': true, style: { border: `1px solid ${C.border1}`, borderRadius: 10, padding: '10px 12px', background: C.layer1, fontSize: 12.5, lineHeight: 1.55, display: 'flex', flexDirection: 'column', gap: 4 } },
             h('div', null, h('b', null, t('editTitle')), t('colon'), [p.title?.zh, p.title?.en].filter(Boolean).join(' / ')),
             pickText(p.summary, lang) ? h('div', null, h('b', null, t('editSummary')), t('colon'), pickText(p.summary, lang)) : null,
-            h('div', null, h('b', null, t('editCategory')), t('colon'), t(`cat_${p.category}`), p.params?.size ? ` · ${p.params.size}` : '', p.params?.frames ? ` · GIF ${p.params.frames}` : ''),
+            h('div', null, h('b', null, t('editCategory')), t('colon'), categoryLabel(t, p.category), p.params?.size ? ` · ${p.params.size}` : '', p.params?.frames ? ` · GIF ${p.params.frames}` : ''),
             h('div', { style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 180, overflowY: 'auto', color: C.muted } }, p.prompt),
           ),
           (p.slots ?? []).length === 0

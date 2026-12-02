@@ -805,3 +805,31 @@ test('the listing leaves a community recipe\'s prompt out; one recipe is fetched
   riso = listing.recipes.find((r) => r.ref === 'community:riso');
   assert.deepEqual([riso.coverWidth, riso.coverHeight], [2, 3]);
 });
+
+test('a source\'s own category is kept, and image_recipes can search by it', async () => {
+  const h = harness({
+    community: {
+      format: 1,
+      repo: 'kadaliao/dsh-images-recipes',
+      recipes: [
+        { id: 'headshot', title: 'Studio headshot', prompt: 'a headshot of {{who}}', category: 'Portrait' },
+        { id: 'riso', title: 'Riso', prompt: 'riso {{x}}', category: 'editorial' },
+        { id: 'odd', title: 'Odd', prompt: 'odd', category: 'two words' },
+      ],
+    },
+  });
+  const listing = await h.request('/__dsh_images/recipes');
+  const kind = (ref) => listing.recipes.find((r) => r.ref === ref).category;
+  assert.deepEqual([kind('community:headshot'), kind('community:riso'), kind('community:odd')], ['portrait', 'editorial', 'illustration']);
+
+  const tool = h.tools.get('image_recipes');
+  const run = (args) => tool.execute(args, {});
+  const portraits = await run({ action: 'search', category: 'portrait', limit: 30 });
+  assert.deepEqual(portraits.recipes.map((r) => r.ref), ['community:headshot']);
+  assert.match(portraits.recipes[0].line, /\[portrait\]/);
+  assert.deepEqual((await run({ action: 'search', category: 'Portrait' })).recipes.map((r) => r.ref), ['community:headshot']);
+  // A category nothing is filed under does not filter; a built-in one always does.
+  const everything = await run({ action: 'search', limit: 1 });
+  assert.equal((await run({ action: 'search', category: 'nonsense', limit: 1 })).total, everything.total);
+  assert.equal((await run({ action: 'search', category: 'comic', query: 'headshot' })).total, 0);
+});

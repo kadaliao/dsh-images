@@ -72,6 +72,19 @@ test('a recipe is checked: its blanks come from the template, labels and default
   assert.equal(plain.cover, undefined, 'a cover path may not climb out of its source');
   assert.equal(plain.id, '', 'no id to be had from a Chinese title');
   assert.equal(normalizeRecipe({ title: 'Swiss Grid Poster!', prompt: 'p' }).id, 'swiss-grid-poster');
+
+  // A category that is not one of the built-in ones is kept, as a lowercase slug of up to 32
+  // characters; what is no slug falls back on what the recipe does, as before.
+  const filed = (category, more = {}) => normalizeRecipe({ title: 't', prompt: 'p', category, ...more }).category;
+  assert.equal(filed('portrait'), 'portrait');
+  assert.equal(filed(' Fine-Art '), 'fine-art');
+  assert.equal(filed('3d'), '3d');
+  assert.equal(filed('x'.repeat(32)), 'x'.repeat(32));
+  assert.equal(filed('x'.repeat(33)), 'illustration');
+  assert.equal(filed('two words'), 'illustration');
+  assert.equal(filed('人像'), 'illustration');
+  assert.equal(filed('-dash'), 'illustration');
+  assert.equal(filed(null, { inputs: ['a photo'] }), 'photo');
   assert.equal(pick(plain.title, 'en'), '黑板课堂');
   assert.equal(pick({ zh: '中', en: 'en' }, 'zh-CN'), '中');
 });
