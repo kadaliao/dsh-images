@@ -4,24 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import {
-  CODE_PREFIX,
-  PNG_KEYWORD,
-  decodeRecipe,
-  encodeRecipe,
-  findCode,
-  normalizeRecipe,
-  parseRecipeText,
-  pick,
-  pngText,
-  recipeFromImage,
-  recipeInPng,
-  renderPrompt,
-  searchRecipes,
-  shareText,
-  slotsOf,
-  withPngText,
-} from '../lib/recipes.mjs';
+import { CODE_PREFIX, decodeRecipe, encodeRecipe, findCode, normalizeCategories, normalizeRecipe, parseRecipeText, pick, PNG_KEYWORD, pngText, recipeFromImage, recipeInPng, renderPrompt, searchRecipes, shareText, slotsOf, withPngText } from '../lib/recipes.mjs';
 import { COMMUNITY_MIRROR, COMMUNITY_URL, canonicalSource, createLibrary, parseRef, recipesFromIssues, repoSource, sourceKey } from '../lib/library.mjs';
 import { repoSubmitUrl } from '../index.js';
 import { PNG_2x3, sheetPng } from './fixtures.mjs';
@@ -446,4 +429,29 @@ test('a repository that cannot be read says why, and rests until it is due again
   await lib.ensure(5000);
   assert.deepEqual(net.calls.slice(calls), ['https://ghe.example.com/api/v3/repos/team/quiet'], 'the server repository is asked again after ten minutes, github.com after an hour');
   assert.equal(recipesFromIssues('nonsense', 'x').length, 0);
+});
+
+test('an index\'s own categories are checked: a slug that is not built in, a label, three hex colors', () => {
+  const declared = normalizeCategories([
+    { key: 'Portrait', label: { zh: '人像摄影', en: 'Portrait' }, tint: ['#FFB88C', '#de6262', '#ffffff'] },
+    { key: 'anime', label: '动漫二次元' },
+    { key: 'ui', tint: ['#000000', '#111111', '#ffffff'] },
+    { key: 'food', label: { en: 'Food & drink' }, tint: ['red', '#111111', '#ffffff'] },
+    { key: 'nature', label: { en: 'Nature' }, tint: ['#000000', '#111111;background:url(x)', '#ffffff'] },
+    { key: 'photo', label: { en: 'Mine now' } },
+    { key: 'portrait', label: { en: 'Again' } },
+    { key: 'two words', label: { en: 'No' } },
+    'lifestyle',
+    null,
+  ]);
+  assert.deepEqual(declared, [
+    { key: 'portrait', label: { zh: '人像摄影', en: 'Portrait' }, tint: ['#ffb88c', '#de6262', '#ffffff'] },
+    { key: 'anime', label: { zh: '动漫二次元' } },
+    { key: 'ui', tint: ['#000000', '#111111', '#ffffff'] },
+    { key: 'food', label: { en: 'Food & drink' } },
+    { key: 'nature', label: { en: 'Nature' } },
+  ]);
+  assert.deepEqual(normalizeCategories(undefined), []);
+  assert.deepEqual(normalizeCategories({ key: 'x' }), []);
+  assert.equal(normalizeCategories(Array.from({ length: 40 }, (_, i) => ({ key: `c${i}` }))).length, 32);
 });

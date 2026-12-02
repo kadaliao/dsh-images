@@ -833,3 +833,44 @@ test('a source\'s own category is kept, and image_recipes can search by it', asy
   assert.equal((await run({ action: 'search', category: 'nonsense', limit: 1 })).total, everything.total);
   assert.equal((await run({ action: 'search', category: 'comic', query: 'headshot' })).total, 0);
 });
+
+test('an index names its own categories; the listing gives each once, the earlier source\'s word first', async () => {
+  const h = harness({
+    community: (url) =>
+      url.endsWith('index.json')
+        ? {
+            format: 1,
+            repo: 'kadaliao/dsh-images-recipes',
+            categories: [
+              { key: 'portrait', label: { zh: '人像摄影', en: 'Portrait' }, tint: ['#111111', '#222222', '#ffffff'] },
+              { key: 'photo', label: { en: 'Renamed' } },
+            ],
+            recipes: [{ id: 'headshot', title: 'Studio headshot', prompt: 'a headshot', category: 'portrait' }],
+          }
+        : url.endsWith('team.json')
+          ? {
+              format: 1,
+              categories: [
+                { key: 'portrait', label: { en: 'People' } },
+                { key: 'anime', label: { zh: '动漫二次元', en: 'Anime' }, tint: ['nope', '#222222', '#ffffff'] },
+              ],
+              recipes: [{ id: 'hero', title: 'Hero', prompt: 'a hero', category: 'anime' }],
+            }
+          : undefined,
+  });
+  let listing = await h.request('/__dsh_images/recipes');
+  assert.deepEqual(listing.categories, [{ key: 'portrait', label: { zh: '人像摄影', en: 'Portrait' }, tint: ['#111111', '#222222', '#ffffff'] }]);
+
+  const post = (body) => h.request('/__dsh_images/recipes', { method: 'POST', body });
+  const community = listing.sources.find((s) => s.key === 'community').url;
+  listing = await post({ action: 'sources', urls: [community, 'https://example.com/dsh-images-recipes/team.json'] });
+  assert.equal(listing.ok, true);
+  assert.equal(listing.recipes.some((r) => r.id === 'hero' && r.category === 'anime'), true);
+  assert.deepEqual(listing.categories, [
+    { key: 'portrait', label: { zh: '人像摄影', en: 'Portrait' }, tint: ['#111111', '#222222', '#ffffff'] },
+    { key: 'anime', label: { zh: '动漫二次元', en: 'Anime' } },
+  ]);
+  // Without the source that named it, a category is named by the next one that does.
+  listing = await post({ action: 'sources', urls: ['https://example.com/dsh-images-recipes/team.json'] });
+  assert.deepEqual(listing.categories.map((c) => [c.key, c.label.en]), [['portrait', 'People'], ['anime', 'Anime']]);
+});

@@ -1414,7 +1414,7 @@ function mountRecipeRoutes(scope, webServer, library, store) {
       const { prompt, ...rest } = out;
       return rest;
     };
-    return { ok: true, sources: library.sources(), recipes: library.all().map(listingRecipe), community: { repo: COMMUNITY_REPO } };
+    return { ok: true, sources: library.sources(), categories: library.categories(), recipes: library.all().map(listingRecipe), community: { repo: COMMUNITY_REPO } };
   };
   const mineOnly = (ref) => {
     const parsed = parseRef(ref);

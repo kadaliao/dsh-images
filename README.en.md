@@ -135,7 +135,10 @@ search box and filters by kind (photo, hand-drawn, magazine & poster, infographi
 GIF, illustration, product, comic) and by origin (built-in, mine, community; with more than one
 community source, each source too). A community source can use kinds of its own: a recipe whose
 `category` is a lowercase slug (`portrait`, `fine-art`, up to 32 characters) keeps it, and the kinds
-row gets a chip for it.
+row gets a chip for it. An index can also name those kinds in Chinese and English, give them a tint
+for the placeholder cover and set their order, in a `categories` block (see
+[the community repository](https://github.com/kadaliao/dsh-images-recipes#run-your-own-source));
+a kind it does not declare is named from its slug.
 
 Open one to see its cover, what it needs and where it came from. Fill in its blanks (each shows its
 default), add anything else you want, and press **Start a conversation with it**: a new conversation

@@ -1367,3 +1367,47 @@ test('a category of a source\'s own gets a chip, a name and a tint, and stays a 
     delete globalThis.localStorage;
   }
 });
+
+test('a category a source declared takes that source\'s name, tint and place in the row', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const stored = new Map([['dsh-images:tab', 'recipes']]);
+  globalThis.localStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) };
+  const base = { summary: {}, tags: [], inputs: [], slots: [], params: {}, uses: 0, stats: {} };
+  const recipes = [
+    { ...base, ref: 'builtin:fig', origin: 'builtin', id: 'fig', title: { en: 'Fig' }, category: 'photo', prompt: 'p' },
+    { ...base, ref: 'community:hero', origin: 'community', id: 'hero', title: { en: 'Hero' }, category: 'anime' },
+    { ...base, ref: 'community:head', origin: 'community', id: 'head', title: { en: 'Head' }, category: 'portrait' },
+    { ...base, ref: 'community:dish', origin: 'community', id: 'dish', title: { en: 'Dish' }, category: 'food' },
+    { ...base, ref: 'community:app', origin: 'community', id: 'app', title: { en: 'App' }, category: 'ui' },
+  ];
+  const categories = [
+    { key: 'portrait', label: { zh: '人像摄影', en: 'Portrait photography' }, tint: ['#111111', '#222222', '#ffffff'] },
+    { key: 'anime', label: { zh: '动漫二次元' } },
+    { key: 'photo', label: { en: 'Renamed' }, tint: ['#000000', '#000000', '#000000'] },
+  ];
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith('/__dsh_images/recipes')) return { ok: true, json: async () => ({ ok: true, sources: [{ key: 'builtin', kind: 'builtin', count: 1 }, { key: 'community', kind: 'remote', default: true, count: 4 }], categories, recipes }) };
+    return { ok: true, json: async () => ({ items: [], hasMore: false, total: 0 }) };
+  };
+  try {
+    hooks.reset();
+    panel({});
+    await flush();
+    await flush();
+    hooks.rewind();
+    const tree = panel({});
+    // Built-in first, then the declared ones in the order declared, then the rest by name.
+    assert.deepEqual(findAll(tree, (n) => n.props['data-dsh-images-category'] !== undefined).map((n) => n.props['data-dsh-images-category']), ['photo', 'portrait', 'anime', 'food', 'ui']);
+    const chip = (key) => collect(findAll(tree, (n) => n.props['data-dsh-images-category'] === key)[0]).join('');
+    // The source's name for it, in the other language when it has none in this one; a built-in one keeps its own.
+    assert.deepEqual([chip('photo'), chip('portrait'), chip('anime'), chip('food'), chip('ui')], ['Photo', 'Portrait photography', '动漫二次元', 'Food', 'Ui']);
+    const cover = (ref) => findAll(findAll(tree, (n) => n.props['data-dsh-images-recipe'] === ref)[0], (n) => /gradient/.test(String(n.props.style?.background ?? '')))[0].props.style;
+    assert.match(cover('community:head').background, /#111111.*#222222/);
+    assert.doesNotMatch(cover('builtin:fig').background, /#000000/);
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
