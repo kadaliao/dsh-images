@@ -83,11 +83,14 @@ passes them in `images` (up to 16), each one of:
 - the id of an image the tool made earlier (every result names its ids),
 - a file path: absolute, `~/…`, or relative to the session's working directory.
 
-With input images the request goes to the provider's `POST /images/edits` (multipart, the same
-model and fields) instead of `/images/generations`. Inputs are PNG, JPEG or WebP; an earlier GIF is
-sent as its sprite sheet, so an animation can be revised. The tool card shows
-`from N input image(s)`. The provider and image model must support edits (OpenAI's `gpt-image-*`
-do; many gateways pass it through).
+With input images the request follows the provider's image API: one with OpenAI-style edits
+(`gpt-image-*`) gets the multipart `POST /images/edits` (the same model and fields); a provider that
+takes its pictures inside the generation body (Agnes, as `extra_body.image`) gets
+`/images/generations` with the images carried there. Every other provider gets the edit, and the
+request is sent once: an edit that fails is reported as the provider answered it, not repeated the
+other way. Inputs are PNG, JPEG or WebP; an earlier GIF is sent as its sprite sheet, so an animation
+can be revised. The tool card shows `from N input image(s)`. For a provider with no edits whose
+generation endpoint takes `extra_body.image`, set `editTransport` to `inline`; `edits` pins the edit.
 
 ## Animated GIFs
 
@@ -260,6 +263,7 @@ drawer's values take precedence, and clearing a field in the drawer falls back t
 | `baseURL` / `apiKeyEnv` | from the provider | Where the request goes and which credential signs it, for a provider that is not configured in Harness. |
 | `size` | `1024x1024` | The size when the model does not ask for another (`1536x1024`, `1024x1536`, `auto`). |
 | `quality` | model default | A quality tier (`low`, `medium`, `high`) for models that take one. |
+| `editTransport` | `auto` | How input images travel: `auto` follows the provider, `edits` pins the multipart edit, `inline` pins the images inside the generation body (Agnes). |
 | `pricePerImage` / `currency` | — / `USD` | A flat price for a model the plugin cannot price itself. |
 | `priceCatalog` | LiteLLM | The fallback price list: `false` for none, or the URL of another file in LiteLLM's format. |
 | `enabled` | `true` | `false` keeps the gallery but offers no tool to the model; `/images on` and `/images off` flip it at runtime. |

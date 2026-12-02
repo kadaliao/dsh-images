@@ -174,7 +174,9 @@ test('the workspace route makes the Images workspace: its folder, registered onc
 });
 
 test('settings normalize', () => {
-  assert.deepEqual(settingsOf(undefined), { enabled: true, provider: '', model: '', baseURL: '', apiKeyEnv: '', size: '1024x1024', quality: '', pricePerImage: 0, currency: 'USD', priceCatalog: '', timeoutMs: 180_000, workdir: '' });
+  assert.deepEqual(settingsOf(undefined), { enabled: true, provider: '', model: '', baseURL: '', apiKeyEnv: '', size: '1024x1024', quality: '', pricePerImage: 0, currency: 'USD', editTransport: 'auto', priceCatalog: '', timeoutMs: 180_000, workdir: '' });
+  assert.equal(settingsOf({ editTransport: ' inline ' }).editTransport, 'inline');
+  assert.equal(settingsOf({ editTransport: 'nonsense' }).editTransport, 'auto');
   assert.equal(settingsOf({ priceCatalog: false }).priceCatalog, 'off');
   assert.equal(settingsOf({ model: ' x ', timeoutMs: 5 }).model, 'x');
   assert.equal(settingsOf({ timeoutMs: 5 }).timeoutMs, 5);
@@ -301,6 +303,64 @@ test('input images turn the call into a multipart edit: attachment ids, earlier 
   const gif = join(h.home, 'a.gif');
   writeFileSync(gif, Buffer.from('474946383961020003000000000000000000000000', 'hex'));
   await assert.rejects(h.run({ prompt: 'x', images: [gif] }), /is image\/gif; image models take PNG, JPEG or WebP/);
+});
+
+test('a provider with no multipart edit gets its input images in the generation body', async () => {
+  const h = harness({
+    config: { model: 'agnes-image-2.5-flash', baseURL: 'https://api.agnes-ai.cn/v1', apiKeyEnv: 'MAGPIE_KEY', priceCatalog: false },
+  });
+  const file = join(h.home, 'photo.png');
+  writeFileSync(file, PNG_2x3);
+
+  const value = await h.run({ prompt: 'put a hat on it', images: [file], size: '1024x1536' });
+  const call = h.calls.find((c) => String(c.url).includes('/images/'));
+  assert.equal(call.url, 'https://api.agnes-ai.cn/v1/images/generations');
+  assert.equal(call.init.headers['content-type'], 'application/json');
+  const sent = JSON.parse(call.init.body);
+  assert.equal(sent.model, 'agnes-image-2.5-flash');
+  assert.equal(sent.size, '1024x1536');
+  assert.equal(sent.extra_body.image.length, 1);
+  assert.match(sent.extra_body.image[0], /^data:image\/png;base64,iVBOR/);
+  assert.equal(value.inputs, 1);
+});
+
+test('a row can pin how input images travel, whatever the provider', async () => {
+  const inline = harness({ config: { model: 'gpt-image-1', editTransport: 'inline' } });
+  const file = join(inline.home, 'photo.png');
+  writeFileSync(file, PNG_2x3);
+  await inline.run({ prompt: 'put a hat on it', images: [file] });
+  const sent = inline.calls.find((c) => String(c.url).includes('/images/'));
+  assert.equal(sent.url, 'http://127.0.0.1:3425/v1/images/generations');
+  assert.equal(JSON.parse(sent.init.body).extra_body.image.length, 1);
+
+  const edits = harness({ config: { model: 'agnes-image-2.5-flash', baseURL: 'https://api.agnes-ai.cn/v1', apiKeyEnv: 'MAGPIE_KEY', priceCatalog: false, editTransport: 'edits' } });
+  const other = join(edits.home, 'photo.png');
+  writeFileSync(other, PNG_2x3);
+  await edits.run({ prompt: 'put a hat on it', images: [other] });
+  const call = edits.calls.find((c) => String(c.url).includes('/images/'));
+  assert.equal(call.url, 'https://api.agnes-ai.cn/v1/images/edits');
+  assert.ok(call.init.body instanceof FormData);
+});
+
+test('an edit the provider refuses is reported as it was answered, and sent once', async () => {
+  const h = harness();
+  const posts = [];
+  globalThis.fetch = async (url) => {
+    posts.push(String(url));
+    return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: 'Invalid image file or mode for image 1, please check your image file.' } }) };
+  };
+  const file = join(h.home, 'photo.png');
+  writeFileSync(file, PNG_2x3);
+  await assert.rejects(h.run({ prompt: 'x', images: [file] }), /answered 400: Invalid image file or mode for image 1/);
+  assert.deepEqual(posts.filter((url) => url.includes('/images/')), ['http://127.0.0.1:3425/v1/images/edits']);
+
+  posts.length = 0;
+  globalThis.fetch = async (url) => {
+    posts.push(String(url));
+    return { ok: false, status: 404, text: async () => '{"error":{"message":"Not Found"}}' };
+  };
+  await assert.rejects(h.run({ prompt: 'x', images: [file] }), /answered 404: Not Found/);
+  assert.deepEqual(posts.filter((url) => url.includes('/images/')), ['http://127.0.0.1:3425/v1/images/edits']);
 });
 
 test('an earlier GIF is sent as its sprite sheet', async () => {
