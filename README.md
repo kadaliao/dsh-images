@@ -70,10 +70,12 @@ dsh plugin --profile web add @kadaliao/dsh-images
 - 这个工具之前生成的图片 ID（每次结果里都会写出 ID）；
 - 文件路径：绝对路径、`~/…`，或相对于会话工作目录的路径。
 
-带参考图时请求发到供应商的 `POST /images/edits`（multipart，模型和其他参数不变），而不是
-`/images/generations`。输入支持 PNG、JPEG、WebP；之前生成的 GIF 会以它的精灵图发出去，所以动图也能接着改。
-工具卡片上会显示「基于 N 张参考图」。供应商和生图模型需要支持 edits（OpenAI 的 `gpt-image-*` 支持，
-多数网关会透传）。
+带参考图时，请求按供应商的生图 API 来发：支持 OpenAI 风格编辑的（`gpt-image-*`）走
+`POST /images/edits`（multipart，模型和其他参数不变）；把参考图放进生成请求体的（Agnes 的
+`extra_body.image`）走 `/images/generations`，图就带在那个 body 里。其他供应商一律走 edits，
+请求只发一次：edits 报错就原样报出来，不会改走另一种再发。输入支持 PNG、JPEG、WebP；之前生成的 GIF
+会以它的精灵图发出去，所以动图也能接着改。工具卡片上会显示「基于 N 张参考图」。供应商没有 edits、
+但生成接口收 `extra_body.image` 时，把 `editTransport` 设成 `inline`；设成 `edits` 则固定走 edits。
 
 ## 动图（GIF）
 
@@ -200,6 +202,7 @@ GitHub 连不上时走 jsDelivr 镜像）：第一次打开时拉取，之后每
 | `baseURL` / `apiKeyEnv` | 取自供应商 | 请求地址和签名用的凭据名，给 Harness 里没配置的供应商用。 |
 | `size` | `1024x1024` | 模型没另外指定时的尺寸（`1536x1024`、`1024x1536`、`auto`）。 |
 | `quality` | 模型默认 | 支持质量档的模型用（`low`、`medium`、`high`）。 |
+| `editTransport` | `auto` | 带参考图时怎么发：`auto` 按供应商能力选，`edits` 固定 OpenAI 风格 multipart 编辑，`inline` 固定把图放进生成请求体（Agnes）。 |
 | `pricePerImage` / `currency` | — / `USD` | 插件算不出价格的模型，按这个单价计。 |
 | `priceCatalog` | LiteLLM | 兜底价目表：`false` 表示不用，或填另一个 LiteLLM 格式文件的 URL。 |
 | `enabled` | `true` | `false` 保留图库但不给模型提供工具；运行时用 `/images on`、`/images off` 切换。 |

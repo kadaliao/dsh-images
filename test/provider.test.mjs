@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { PNG_2x3 } from './fixtures.mjs';
 import { costFromUsage, estimateCost, familyOf, totalsOf } from '../lib/pricing.mjs';
-import { buildEditForm, buildRequest, editsEndpoint, dimensionsOf, errorMessage, extensionOf, imagesEndpoint, parseReply, sniffMediaType } from '../lib/provider.mjs';
+import { buildEditForm, buildInlineImageBody, buildRequest, dataUriOf, dimensionsOf, editsEndpoint, errorMessage, extensionOf, imagesEndpoint, parseReply, prefersInlineImages, sniffMediaType } from '../lib/provider.mjs';
 
 test('the images endpoint follows the base URL\'s API version', () => {
   assert.equal(imagesEndpoint('http://127.0.0.1:3425/v1'), 'http://127.0.0.1:3425/v1/images/generations');
@@ -69,4 +69,22 @@ test('the edits endpoint sits beside generations, and its form carries the field
   assert.equal(one.get('n'), '2');
   const two = buildEditForm({ model: 'm', prompt: 'p' }, [1, 2].map((i) => ({ bytes: PNG_2x3, mediaType: 'image/png', name: `${i}.png` })));
   assert.equal(two.getAll('image[]').length, 2);
+});
+
+test('a provider without multipart edits takes its pictures in the generation body', () => {
+  assert.equal(prefersInlineImages('https://api.agnes-ai.cn/v1'), true);
+  assert.equal(prefersInlineImages('https://API.AGNES-AI.CN/v1/'), true);
+  assert.equal(prefersInlineImages('https://apihub.agnes-ai.com/v1'), true);
+  assert.equal(prefersInlineImages('https://api.openai.com/v1'), false);
+  assert.equal(prefersInlineImages('http://127.0.0.1:3425/v1'), false);
+  assert.equal(prefersInlineImages(''), false);
+
+  const image = { bytes: PNG_2x3, mediaType: 'image/png', name: 'a.png' };
+  assert.match(dataUriOf(image), /^data:image\/png;base64,iVBOR/);
+  assert.deepEqual(buildInlineImageBody({ model: 'm', prompt: 'p', size: '1024x1536' }, [image]), {
+    model: 'm',
+    prompt: 'p',
+    size: '1024x1536',
+    extra_body: { image: [dataUriOf(image)] },
+  });
 });

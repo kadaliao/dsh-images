@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const { useEffect, useRef, useState } = React;
+    const { useEffect, useMemo, useRef, useState } = React;
     let ReactDOM = null;
     try {
       ReactDOM = require('react-dom');
@@ -2319,15 +2319,20 @@ window.__ModuleLoader__.load({
     /** A recipe's cover: its picture, or a gradient of its category with its title. */
     function RecipeCover({ recipe, lang, big = false, fit = 'cover', onSize }) {
       const [broken, setBroken] = useState(false);
+      const [retried, setRetried] = useState(false);
       const [from, to, ink] = tintOf(recipe.category);
       if (recipe.coverUrl && !broken) {
+        const src = retried ? `${recipe.coverUrl}${recipe.coverUrl.includes('?') ? '&' : '?'}r=1` : recipe.coverUrl;
         return h('img', {
-          src: recipe.coverUrl,
+          src,
           alt: pickText(recipe.title, lang),
           loading: 'lazy',
           decoding: 'async',
           draggable: false,
-          onError: () => setBroken(true),
+          onError: () => {
+            if (retried) setBroken(true);
+            else setRetried(true);
+          },
           onLoad: onSize ? (e) => onSize({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight }) : undefined,
           style: { display: 'block', width: '100%', height: '100%', objectFit: fit, background: C.layer2 },
         });
@@ -2426,57 +2431,54 @@ window.__ModuleLoader__.load({
     /** The Recipes tab: search, filters and the grid of cards. */
     function RecipesView({ t, lang, data, failed, onOpen, onFillCover, onImportFile }) {
       const [query, setQuery] = useState('');
+      const [draftQuery, setDraftQuery] = useState('');
       const [category, setCategory] = useState('');
       const [origin, setOrigin] = useState('');
       const [dragging, setDragging] = useState(false);
-      const all = Array.isArray(data?.recipes) ? data.recipes : [];
-      const remoteSources = (data?.sources ?? []).filter((s) => s.kind === 'remote');
-      const sourceChipLabel = (s) => {
-        const title = s.title && typeof s.title === 'object' ? pickText(s.title, lang) : s.title;
-        if (title) return title;
-        return String(s.url || '')
-          .replace(/^https?:\/\//, '')
-          .replace(/^[^/]+\//, '')
-          .replace(/^by-type\//, '')
-          .replace(/\.json$/, '')
-          .slice(0, 32);
-      };
-      // With a category chosen, only the sources that actually have that kind are offered.
-      const typeSources = category === '' ? [] : remoteSources.filter((s) => all.some((r) => r.category === category && isRemote(r.ref) && r.ref.startsWith(s.key + ':')));
-      const origins = category
-        ? [
-            ['', t('originAll')],
-            ['builtin', t('originBuiltin')],
-            ['mine', t('originMine')],
-            ...typeSources.map((s) => [`src:${s.key}`, sourceChipLabel(s)]),
-          ]
-        : [
-            ['', t('originAll')],
-            ['builtin', t('originBuiltin')],
-            ['mine', t('originMine')],
-            ...(remoteSources.length > 0 ? [['remote', t('originCommunity')]] : []),
-          ];
-      const byOrigin = all.filter((r) => {
-        if (origin === '') return true;
-        if (origin === 'builtin') return r.origin === 'builtin';
-        if (origin === 'mine') return r.origin === 'mine';
-        if (origin.startsWith('src:')) return isRemote(r.ref) && r.ref.startsWith(origin.slice(4) + ':');
-        return isRemote(r.ref);
-      });
-      // The category row reflects every recipe, not the chosen source, so choosing
-      // a source never makes the row disappear or shrink.
-      const present = CATEGORY_ORDER.filter((c) => all.some((r) => r.category === c));
-      const shown = orderRecipes(byOrigin.filter((r) => (category === '' || r.category === category) && matches(r, query)));
+      // Render in pages: thousands of cards at once freeze the WebView.
+      const [limit, setLimit] = useState(120);
+      // Debounce typing so each keystroke does not filter/sort the whole library.
+      useEffect(() => {
+        const id = setTimeout(() => setQuery(draftQuery), 180);
+        return () => clearTimeout(id);
+      }, [draftQuery]);
+      useEffect(() => {
+        setLimit(120);
+      }, [query, category, origin]);
+      const all = useMemo(() => (Array.isArray(data?.recipes) ? data.recipes : []), [data]);
+      const remoteSources = useMemo(() => (data?.sources ?? []).filter((s) => s.kind === 'remote'), [data]);
+      // "Community" is every remote source; with several of them, each is also offered by its name.
+      const origins = [
+        ['', t('originAll')],
+        ['builtin', t('originBuiltin')],
+        ['mine', t('originMine')],
+        ...(remoteSources.length > 0 ? [['remote', t('originCommunity')]] : []),
+        ...(remoteSources.length > 1 ? remoteSources.map((s) => [s.key, (s.title && pickText(s.title, lang)) || (s.default ? t('communityDefault') : s.repo || String(s.url ?? '').replace(/^https:\/\//, ''))]) : []),
+      ];
+      // A source that has since been removed is no longer a choice.
+      const chosen = origins.some(([key]) => key === origin) ? origin : '';
+      const byOrigin = useMemo(
+        () => all.filter((r) => chosen === '' || (chosen === 'remote' ? isRemote(r.ref) : r.origin === chosen)),
+        [all, chosen],
+      );
+      // The kinds the chosen source has, and the chosen kind whether it has it or not, so
+      // changing the source never takes away the chip that clears the kind.
+      const present = useMemo(() => CATEGORY_ORDER.filter((c) => c === category || byOrigin.some((r) => r.category === c)), [byOrigin, category]);
+      const shown = useMemo(
+        () => orderRecipes(byOrigin.filter((r) => (category === '' || r.category === category) && matches(r, query))),
+        [byOrigin, category, query],
+      );
       if (failed) return h('div', { style: { padding: 24, color: C.faint } }, t('recipesUnavailable'));
       if (data === null) return h('div', { style: { padding: 24, color: C.faint } }, '…');
 
       let empty = null;
       if (shown.length === 0) {
         if (query !== '' || category !== '') empty = t('recipesNoMatch');
-        else if (origin === 'mine') empty = t('mineEmpty');
-        else if (origin === 'remote') {
-          const broken = remoteSources.find((s) => s.error);
-          empty = broken && !remoteSources.some((s) => s.count > 0) ? t('communityUnreachable', { reason: broken.error }) : t('communityEmpty');
+        else if (chosen === 'mine') empty = t('mineEmpty');
+        else if (chosen !== '' && chosen !== 'builtin') {
+          const scope = chosen === 'remote' ? remoteSources : remoteSources.filter((s) => s.key === chosen);
+          const broken = scope.find((s) => s.error);
+          empty = broken && !scope.some((s) => s.count > 0) ? t('communityUnreachable', { reason: broken.error }) : t('communityEmpty');
         } else empty = t('recipesEmpty');
       }
 
@@ -2488,20 +2490,20 @@ window.__ModuleLoader__.load({
           { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
           h('input', {
             type: 'search',
-            value: query,
+            value: draftQuery,
             placeholder: t('recipeSearch'),
             'aria-label': t('recipeSearch'),
-            onChange: (e) => setQuery(e.target.value),
+            onChange: (e) => setDraftQuery(e.target.value),
             style: { ...inputStyle, width: 'min(280px, 100%)', padding: '6px 11px', fontSize: 12.5 },
           }),
-          h('span', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, origins.map(([key, label]) => h(Chip, { key: key || 'all', active: origin === key, onClick: () => setOrigin(key), 'data-dsh-images-origin': key || 'all' }, label))),
+          h('span', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, origins.map(([key, label]) => h(Chip, { key: key || 'all', active: chosen === key, onClick: () => setOrigin(key), 'data-dsh-images-origin': key || 'all' }, label))),
         ),
-        present.length > 0
+        present.length > 1 || category !== ''
           ? h(
               'div',
               { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-              h(Chip, { active: category === '', onClick: () => { setCategory(''); setOrigin(''); } }, t('catAll')),
-              present.map((c) => h(Chip, { key: c, active: category === c, onClick: () => { setCategory(category === c ? '' : c); setOrigin(''); }, 'data-dsh-images-category': c }, t(`cat_${c}`))),
+              h(Chip, { active: category === '', onClick: () => setCategory('') }, t('catAll')),
+              present.map((c) => h(Chip, { key: c, active: category === c, onClick: () => setCategory(category === c ? '' : c), 'data-dsh-images-category': c }, t(`cat_${c}`))),
             )
           : null,
       );
@@ -2532,7 +2534,24 @@ window.__ModuleLoader__.load({
           : h(
               'div',
               { 'data-dsh-images-recipe-grid': true, style: { padding: '12px 24px 60px', columnWidth: 210, columnGap: 14 } },
-              shown.map((r) => h('div', { key: r.ref, style: { breakInside: 'avoid', marginBottom: 14 } }, h(RecipeCard, { t, lang, recipe: r, onOpen, onFillCover }))),
+              [
+                ...shown.slice(0, limit).map((r) => h('div', { key: r.ref, style: { breakInside: 'avoid', marginBottom: 14 } }, h(RecipeCard, { t, lang, recipe: r, onOpen, onFillCover }))),
+                shown.length > limit
+                  ? h(
+                      'div',
+                      { key: 'more', style: { breakInside: 'avoid', textAlign: 'center', padding: '20px 0' } },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          onClick: () => setLimit((n) => n + 120),
+                          style: { font: 'inherit', fontSize: 12.5, color: C.muted, background: 'transparent', border: `1px solid ${C.border1}`, borderRadius: 9, padding: '6px 14px', cursor: 'pointer' },
+                        },
+                        `${t('loadMore')} (${shown.length - limit})`,
+                      ),
+                    )
+                  : null,
+              ],
             ),
       );
     }
@@ -2567,6 +2586,21 @@ window.__ModuleLoader__.load({
       const [editing, setEditing] = useState(null);
       const [confirmDelete, setConfirmDelete] = useState(false);
       const [busy, setBusy] = useState('');
+      const [full, setFull] = useState(null);
+      // The listing omits remote prompts; fetch the full recipe when the sheet opens.
+      useEffect(() => {
+        if (recipe.prompt !== undefined || !isRemote(recipe.ref)) return undefined;
+        let live = true;
+        postJson(RECIPES_ROUTE, { action: 'get', ref: recipe.ref })
+          .then((body) => {
+            if (live && body?.ok) setFull(body.recipe);
+          })
+          .catch(() => {});
+        return () => {
+          live = false;
+        };
+      }, [recipe.ref, recipe.prompt]);
+      const promptText = full?.prompt ?? recipe.prompt;
       const mine = recipe.origin === 'mine';
       const picture = recipe.origin === 'image';
       const remote = isRemote(recipe.ref);
@@ -2832,8 +2866,8 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { key: 'prompt', style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-            h('div', { style: { display: 'flex', gap: 12 } }, h('button', { type: 'button', style: subtleLink, onClick: () => setShowPrompt((v) => !v) }, t(showPrompt ? 'hidePrompt' : 'showPrompt')), showPrompt ? h('button', { type: 'button', style: subtleLink, onClick: () => copyText(recipe.prompt) }, t('copyPrompt')) : null),
-            showPrompt ? h('div', { style: { fontSize: 12, lineHeight: 1.55, whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.muted, background: C.layer1, border: `1px solid ${C.border1}`, borderRadius: 9, padding: '9px 11px', maxHeight: 260, overflowY: 'auto', userSelect: 'text' } }, recipe.prompt) : null,
+            h('div', { style: { display: 'flex', gap: 12 } }, h('button', { type: 'button', style: subtleLink, onClick: () => setShowPrompt((v) => !v) }, t(showPrompt ? 'hidePrompt' : 'showPrompt')), showPrompt ? h('button', { type: 'button', style: subtleLink, onClick: () => copyText(promptText ?? ''), disabled: !promptText }, t('copyPrompt')) : null),
+            showPrompt ? h('div', { style: { fontSize: 12, lineHeight: 1.55, whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.muted, background: C.layer1, border: `1px solid ${C.border1}`, borderRadius: 9, padding: '9px 11px', maxHeight: 260, overflowY: 'auto', userSelect: 'text' } }, promptText ?? '…') : null,
           ),
         ];
       }

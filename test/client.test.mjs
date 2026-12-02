@@ -37,6 +37,9 @@ function fakeReact() {
       };
       return [slots[index], set];
     },
+    useMemo(factory) {
+      return factory();
+    },
     cleanups: [],
     useEffect(effect, deps) {
       const index = cursor++;
@@ -55,7 +58,7 @@ function fakeReact() {
     if (typeof type === 'function') return type({ ...(props ?? {}), ...(kids.length ? { children: kids.length === 1 ? kids[0] : kids } : {}) });
     return { type, props: props ?? {}, children: kids };
   };
-  const react = { createElement, useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect };
+  const react = { createElement, useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect, useMemo: hooks.useMemo };
   allHooks.push(hooks);
   return { React: react, hooks };
 }
@@ -1232,6 +1235,76 @@ test('a recipe card takes its cover\'s own shape, not the recipe size\'s, and th
     assert.equal(cover.props.style.aspectRatio, '1.5');
     assert.equal(cover.props.style.width, 'min(100%, 510px)');
     assert.equal(findAll(cover, (n) => n.type === 'img')[0].props.style.objectFit, 'contain');
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test('several community sources are each a filter, and changing the source keeps the chosen kind and its chip', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const stored = new Map([['dsh-images:tab', 'recipes']]);
+  globalThis.localStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) };
+  const base = { summary: {}, tags: [], inputs: [], slots: [], params: {}, uses: 0, stats: {} };
+  const recipes = [
+    { ...base, ref: 'builtin:fig', origin: 'builtin', id: 'fig', title: { en: 'Fig' }, category: 'photo', prompt: 'p' },
+    { ...base, ref: 'mine:neon', origin: 'mine', id: 'neon', title: { en: 'Neon' }, category: 'illustration', prompt: 'p', createdAt: 1 },
+    { ...base, ref: 'community:riso', origin: 'community', id: 'riso', title: { en: 'Riso' }, category: 'editorial' },
+    { ...base, ref: 's1:team-photo', origin: 's1', id: 'team-photo', title: { en: 'Team photo' }, category: 'photo' },
+    { ...base, ref: 's1:team-poster', origin: 's1', id: 'team-poster', title: { en: 'Team poster' }, category: 'editorial' },
+  ];
+  const sources = [
+    { key: 'builtin', kind: 'builtin', count: 1 },
+    { key: 'mine', kind: 'mine', count: 1 },
+    { key: 'community', kind: 'remote', default: true, count: 1 },
+    { key: 's1', kind: 'remote', url: 'https://ghe.example.com/team/recipes', title: { zh: '组里的玩法', en: 'Team recipes' }, count: 2 },
+  ];
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith('/__dsh_images/recipes')) return { ok: true, json: async () => ({ ok: true, sources, recipes }) };
+    return { ok: true, json: async () => ({ items: [], hasMore: false, total: 0 }) };
+  };
+  try {
+    hooks.reset();
+    panel({});
+    await flush();
+    await flush();
+    const render = () => {
+      hooks.rewind();
+      return panel({});
+    };
+    const marked = (tree, attr) => findAll(tree, (n) => n.props[attr] !== undefined).map((n) => n.props[attr]);
+    const click = (tree, attr, value) => findAll(tree, (n) => n.props[attr] === value)[0].props.onClick();
+
+    let tree = render();
+    // "Community" is all of them; each source is also there by its name.
+    assert.deepEqual(marked(tree, 'data-dsh-images-origin'), ['all', 'builtin', 'mine', 'remote', 'community', 's1']);
+    assert.match(collect(tree).join(' '), /DSH Images community/);
+    assert.match(collect(tree).join(' '), /Team recipes/);
+    click(tree, 'data-dsh-images-origin', 'remote');
+    assert.deepEqual(marked(render(), 'data-dsh-images-recipe').sort(), ['community:riso', 's1:team-photo', 's1:team-poster']);
+
+    // One source: its recipes, and the kinds it has.
+    click(render(), 'data-dsh-images-origin', 's1');
+    tree = render();
+    assert.deepEqual(marked(tree, 'data-dsh-images-recipe').sort(), ['s1:team-photo', 's1:team-poster']);
+    assert.deepEqual(marked(tree, 'data-dsh-images-category').sort(), ['editorial', 'photo']);
+
+    // A kind narrows that source; the source stays chosen.
+    click(tree, 'data-dsh-images-category', 'editorial');
+    assert.deepEqual(marked(render(), 'data-dsh-images-recipe'), ['s1:team-poster']);
+
+    // Another source without that kind: nothing matches, and the kind's chip is still there to clear it.
+    click(render(), 'data-dsh-images-origin', 'mine');
+    tree = render();
+    assert.deepEqual(marked(tree, 'data-dsh-images-recipe'), []);
+    assert.deepEqual(marked(tree, 'data-dsh-images-category').sort(), ['editorial', 'illustration']);
+    click(tree, 'data-dsh-images-category', 'editorial');
+    tree = render();
+    assert.deepEqual(marked(tree, 'data-dsh-images-recipe'), ['mine:neon']);
+    // With one kind and none chosen there is nothing to choose between.
+    assert.deepEqual(marked(tree, 'data-dsh-images-category'), []);
   } finally {
     delete globalThis.localStorage;
   }

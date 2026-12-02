@@ -16,7 +16,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { buildEditForm, buildRequest, dimensionsOf, editsEndpoint, extensionOf, imagesEndpoint, parseReply, errorMessage, sniffMediaType, INPUT_TYPES, MAX_INPUT_IMAGES, SIZES } from './lib/provider.mjs';
+import { buildEditForm, buildInlineImageBody, buildRequest, dimensionsOf, editsEndpoint, extensionOf, imagesEndpoint, parseReply, errorMessage, prefersInlineImages, sniffMediaType, INPUT_TYPES, MAX_INPUT_IMAGES, SIZES } from './lib/provider.mjs';
 import { costFromList, estimateCost, familyOf, knownFamily, looksLikeImageModel, providerPerImage, totalsOf, PRICE_LIST_DATE } from './lib/pricing.mjs';
 import { catalogNames, catalogPerImage, createCatalog, lookupCatalog } from './lib/catalog.mjs';
 import { createStore, newId } from './lib/store.mjs';
@@ -69,6 +69,19 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_N = 4;
 
 /**
+ * How input images travel: the provider's multipart edit (`edits`), or its generation
+ * body (`inline`). `auto` follows the provider's image API; the row can pin either.
+ * @param {object} settings
+ * @param {string} baseURL
+ * @returns {'edits'|'inline'}
+ */
+export function editTransportOf(settings, baseURL) {
+  const asked = String(settings?.editTransport ?? '').trim();
+  if (asked === 'edits' || asked === 'inline') return asked;
+  return prefersInlineImages(baseURL) ? 'inline' : 'edits';
+}
+
+/**
  * Normalize the Loader row's config.
  * @param {unknown} config
  */
@@ -86,6 +99,8 @@ export function settingsOf(config) {
     quality: str(c.quality),
     pricePerImage: Number.isFinite(Number(c.pricePerImage)) && Number(c.pricePerImage) > 0 ? Number(c.pricePerImage) : 0,
     currency: str(c.currency).toUpperCase() || 'USD',
+    // 'auto' follows the provider's image API; 'edits' or 'inline' pins the transport for input images.
+    editTransport: ['edits', 'inline'].includes(str(c.editTransport)) ? str(c.editTransport) : 'auto',
     // '' for the LiteLLM catalog, 'off' for none, or the URL of a file in its format.
     priceCatalog: c.priceCatalog === false ? 'off' : str(c.priceCatalog),
     timeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : DEFAULT_TIMEOUT_MS,
@@ -426,7 +441,7 @@ export function resolveInputs(ctx, store, list, exec) {
       const expanded = ref.startsWith('~/') ? join(homedir(), ref.slice(2)) : ref;
       const path = isAbsolute(expanded) ? expanded : resolvePath(cwdOf(ctx, exec), expanded);
       bytes = readInput(path, ref);
-      name = path.split('/').pop() || `input-${i + 1}`;
+      name = path.split(/[\\/]/).pop() || `input-${i + 1}`;
     }
     const mediaType = sniffMediaType(bytes);
     if (!mediaType || !INPUT_TYPES.includes(mediaType)) {
@@ -476,11 +491,15 @@ export async function generate(ctx, settings, store, args, exec, keys, priceOf, 
 
   const timer = AbortSignal.timeout(settings.timeoutMs);
   const signal = exec?.signal ? AbortSignal.any([exec.signal, timer]) : timer;
+  // Input images go to the multipart edit, or inside the generation body. The request is
+  // sent one way only: a failed edit repeated as a generation could come back as a picture
+  // made without the input images.
+  const transport = inputs.length > 0 ? editTransportOf(settings, target.baseURL) : 'none';
   // A multipart body sets its own content type, boundary included.
-  const headers = { ...(inputs.length > 0 ? {} : { 'content-type': 'application/json' }), ...target.headers };
+  const headers = { ...(transport === 'edits' ? {} : { 'content-type': 'application/json' }), ...target.headers };
   if (target.apiKey !== '') headers.authorization = `Bearer ${target.apiKey}`;
-  const endpoint = inputs.length > 0 ? editsEndpoint(target.baseURL) : imagesEndpoint(target.baseURL);
-  const payload = inputs.length > 0 ? buildEditForm(body, inputs) : JSON.stringify(body);
+  const endpoint = transport === 'edits' ? editsEndpoint(target.baseURL) : imagesEndpoint(target.baseURL);
+  const payload = transport === 'edits' ? buildEditForm(body, inputs) : JSON.stringify(transport === 'inline' ? buildInlineImageBody(body, inputs) : body);
 
   let res;
   try {
@@ -1385,7 +1404,15 @@ function mountRecipeRoutes(scope, webServer, library, store) {
   };
   const listing = () => {
     const uses = usesOf();
-    return { ok: true, sources: library.sources(), recipes: library.all().map((r) => publicRecipe(r, uses)), community: { repo: COMMUNITY_REPO } };
+    // The list is sent without remote prompts (about half the payload); a detail
+    // view fetches the full recipe through `action: 'get'` when it needs it.
+    const listingRecipe = (r) => {
+      const out = publicRecipe(r, uses);
+      if (r.origin === 'mine' || r.origin === 'builtin') return out;
+      const { prompt, ...rest } = out;
+      return rest;
+    };
+    return { ok: true, sources: library.sources(), recipes: library.all().map(listingRecipe), community: { repo: COMMUNITY_REPO } };
   };
   const mineOnly = (ref) => {
     const parsed = parseRef(ref);
@@ -1412,6 +1439,11 @@ function mountRecipeRoutes(scope, webServer, library, store) {
         postJson(req, res, async (body) => {
           const action = String(body.action ?? '');
           const fail = (reason) => ({ ok: false, reason });
+          if (action === 'get') {
+            const found = library.get(String(body.ref ?? ''));
+            if (!found) return fail('no such recipe');
+            return { ok: true, recipe: publicRecipe(found) };
+          }
           if (action === 'refresh') {
             await library.refresh();
             return listing();
