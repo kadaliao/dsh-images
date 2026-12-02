@@ -2319,15 +2319,20 @@ window.__ModuleLoader__.load({
     /** A recipe's cover: its picture, or a gradient of its category with its title. */
     function RecipeCover({ recipe, lang, big = false, fit = 'cover', onSize }) {
       const [broken, setBroken] = useState(false);
+      const [retried, setRetried] = useState(false);
       const [from, to, ink] = tintOf(recipe.category);
       if (recipe.coverUrl && !broken) {
+        const src = retried ? `${recipe.coverUrl}${recipe.coverUrl.includes('?') ? '&' : '?'}r=1` : recipe.coverUrl;
         return h('img', {
-          src: recipe.coverUrl,
+          src,
           alt: pickText(recipe.title, lang),
           loading: 'lazy',
           decoding: 'async',
           draggable: false,
-          onError: () => setBroken(true),
+          onError: () => {
+            if (retried) setBroken(true);
+            else setRetried(true);
+          },
           onLoad: onSize ? (e) => onSize({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight }) : undefined,
           style: { display: 'block', width: '100%', height: '100%', objectFit: fit, background: C.layer2 },
         });
