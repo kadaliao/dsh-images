@@ -132,7 +132,8 @@ still shows it, through the Harness attachment store.
 A recipe (玩法) is a tested prompt template with a few blanks, the size or animation it is drawn
 with, and credit to whoever made it. The panel's **Recipes** tab lists them as cards with a cover, a
 search box and filters by kind (photo, hand-drawn, magazine & poster, infographic, 3D, sticker &
-GIF, illustration, product, comic) and by origin (built-in, mine, community).
+GIF, illustration, product, comic) and by origin (built-in, mine, community; with more than one
+community source, each source too).
 
 Open one to see its cover, what it needs and where it came from. Fill in its blanks (each shows its
 default), add anything else you want, and press **Start a conversation with it**: a new conversation
