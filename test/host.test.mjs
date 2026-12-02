@@ -775,3 +775,33 @@ test('the recipe routes list, keep, pass on and take in recipes', async () => {
   assert.deepEqual(listing.sources.map((s) => s.key), ['builtin', 'mine']);
   assert.equal((await h.request('/__dsh_images/recipe-cover/builtin%3Anope')).status, 404);
 });
+
+test('the listing leaves a community recipe\'s prompt out; one recipe is fetched whole, and its downloaded cover is measured', async () => {
+  const h = harness({
+    community: (url) =>
+      url.endsWith('index.json')
+        ? { format: 1, repo: 'kadaliao/dsh-images-recipes', recipes: [{ id: 'riso', title: 'Riso', prompt: 'riso {{x}}', cover: 'covers/riso.png' }] }
+        : url.endsWith('covers/riso.png')
+          ? PNG_2x3
+          : undefined,
+  });
+  let listing = await h.request('/__dsh_images/recipes');
+  let riso = listing.recipes.find((r) => r.ref === 'community:riso');
+  assert.equal('prompt' in riso, false);
+  const builtins = listing.recipes.filter((r) => r.origin === 'builtin');
+  assert.ok(builtins.length > 0 && builtins.every((r) => typeof r.prompt === 'string' && r.prompt !== ''), 'a built-in recipe keeps its prompt');
+
+  const post = (body) => h.request('/__dsh_images/recipes', { method: 'POST', body });
+  const whole = await post({ action: 'get', ref: 'community:riso' });
+  assert.equal(whole.ok, true);
+  assert.equal(whole.recipe.prompt, 'riso {{x}}');
+  assert.equal(whole.recipe.coverUrl, riso.coverUrl);
+  assert.deepEqual(await post({ action: 'get', ref: 'community:nope' }), { ok: false, reason: 'no such recipe' });
+
+  // Once the cover has been downloaded, the listing gives its pixel size like any other.
+  assert.equal(riso.coverWidth, undefined);
+  assert.equal((await h.request(riso.coverUrl)).status, 200);
+  listing = await h.request('/__dsh_images/recipes');
+  riso = listing.recipes.find((r) => r.ref === 'community:riso');
+  assert.deepEqual([riso.coverWidth, riso.coverHeight], [2, 3]);
+});

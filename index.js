@@ -1404,7 +1404,15 @@ function mountRecipeRoutes(scope, webServer, library, store) {
   };
   const listing = () => {
     const uses = usesOf();
-    return { ok: true, sources: library.sources(), recipes: library.all().map((r) => publicRecipe(r, uses)), community: { repo: COMMUNITY_REPO } };
+    // The list is sent without remote prompts (about half the payload); a detail
+    // view fetches the full recipe through `action: 'get'` when it needs it.
+    const listingRecipe = (r) => {
+      const out = publicRecipe(r, uses);
+      if (r.origin === 'mine' || r.origin === 'builtin') return out;
+      const { prompt, ...rest } = out;
+      return rest;
+    };
+    return { ok: true, sources: library.sources(), recipes: library.all().map(listingRecipe), community: { repo: COMMUNITY_REPO } };
   };
   const mineOnly = (ref) => {
     const parsed = parseRef(ref);
@@ -1431,6 +1439,11 @@ function mountRecipeRoutes(scope, webServer, library, store) {
         postJson(req, res, async (body) => {
           const action = String(body.action ?? '');
           const fail = (reason) => ({ ok: false, reason });
+          if (action === 'get') {
+            const found = library.get(String(body.ref ?? ''));
+            if (!found) return fail('no such recipe');
+            return { ok: true, recipe: publicRecipe(found) };
+          }
           if (action === 'refresh') {
             await library.refresh();
             return listing();
