@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'images';
     // This client half's version; test/updates.test.mjs keeps it equal to package.json.
-    const VERSION = '0.11.0';
+    const VERSION = '0.11.1';
     // The version and GitHub link beside the panel's title, from the shared update block once apply(ctx) has run.
     let About = null;
     const TOOL_NAME = 'generate_image';
@@ -3626,11 +3626,12 @@ window.__ModuleLoader__.load({
     // kadaliao/dsh-plugins, and `node scripts/sync-updates.mjs` there writes it into each plugin's client.js:
     // edit it there, not here.
     //
-    // Each plugin checks only itself, and only when it is opened. `opens(View)` wraps the plugin's own view (its
-    // panel, Prompt EN's vocabulary tab); mounting that view asks Harness's plugin manager whether a newer version
-    // is out (`listVersions`, the same check as its Plugins page), and a newer one shows as a bar across the top of
-    // the view. Update runs Harness's `updateBundle`: the new version is checked first, and a failed install puts
-    // the old one back. Nothing runs on a timer.
+    // Each plugin checks only itself: once when it loads, and again when its view opens. It asks Harness's plugin
+    // manager whether a newer version is out (`listVersions`, the same check as its Plugins page). A newer one shows
+    // as a bar across the top of the view, which `opens(View)` wraps (the plugin's panel, Prompt EN's vocabulary
+    // tab), and as an 「更新」 mark on the plugin's sidebar entry, which `marks(Glyph)` wraps (a dot while the sidebar
+    // is folded to its icon rail). Update runs Harness's `updateBundle`: the new version is checked first, and a
+    // failed install puts the old one back. Nothing runs on a timer.
     //
     // A plugin that updates itself is removed mid-update, and Harness closes its view with it; its new client half
     // then loads in place. What the update is doing lives on `window.__kadaliaoDshSelfUpdate`, where the copy that
@@ -3686,6 +3687,10 @@ window.__ModuleLoader__.load({
           unknown: 'No answer from Harness; check Plugins to see which version is installed.',
           aboutVersion: 'Version {version}',
           aboutSource: 'Source code on GitHub',
+          markOffer: 'Update',
+          markRunning: 'Updating',
+          markFailed: 'Failed',
+          markRestart: 'Restart',
         },
         zh: {
           title: '{name} 有新版本 {version}',
@@ -3710,6 +3715,10 @@ window.__ModuleLoader__.load({
           unknown: 'Harness 没有回音，请到「插件」里看看装的是哪个版本。',
           aboutVersion: '版本 {version}',
           aboutSource: '在 GitHub 上查看源码',
+          markOffer: '更新',
+          markRunning: '更新中',
+          markFailed: '更新失败',
+          markRestart: '待重启',
         },
       };
 
@@ -3906,10 +3915,15 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** Ask unless an answer from the last minute stands. */
+      function lookNow() {
+        if (local.remote === null || local.checking || now() - local.checkedAt < REUSE_MS) return;
+        void check(local.remote).catch(() => {});
+      }
+
       /** Ask again when the view is open and the last answer is older than a minute. */
       function maybeCheck() {
-        if (local.remote === null || local.viewing === 0 || local.checking || now() - local.checkedAt < REUSE_MS) return;
-        void check(local.remote).catch(() => {});
+        if (local.viewing > 0) lookNow();
       }
 
       async function revalidate(remote) {
@@ -4119,7 +4133,8 @@ window.__ModuleLoader__.load({
         return { head, detail: say('failed', { reason: headline(phase.reason) }), tone: 'error', full: phase.reason };
       }
 
-      function Bar() {
+      /** Draws the component again whenever what the bar or the mark shows may have changed. */
+      function useRedraw() {
         const [, setTick] = useState(0);
         useEffect(() => {
           const render = () => setTick((n) => n + 1);
@@ -4128,6 +4143,10 @@ window.__ModuleLoader__.load({
             renders.delete(render);
           };
         }, []);
+      }
+
+      function Bar() {
+        useRedraw();
         const view = shown();
         const done = view?.phase?.step === 'done';
         useEffect(() => {
@@ -4224,6 +4243,99 @@ window.__ModuleLoader__.load({
         };
       }
 
+      // --- the sidebar mark -----------------------------------------------------------------------------
+
+      /** What the plugin's sidebar entry says: an offer the bar would show, an update running or failed, or a restart owed. */
+      function markOf() {
+        const view = shown();
+        if (view === null) return null;
+        const { phase } = view;
+        if (phase === undefined) return 'offer';
+        if (ACTIVE.has(phase.step)) return 'running';
+        if (phase.step === 'failed' || phase.step === 'unknown') return 'failed';
+        return phase.step === 'done' && phase.restart ? 'restart' : null;
+      }
+
+      const MARK_WORD = { offer: 'markOffer', running: 'markRunning', failed: 'markFailed', restart: 'markRestart' };
+      const MARK_INK = 'var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary, #4d6bfe))';
+      // The pill sits at the right end of the row it is drawn in; a row is a button, which this makes its containing
+      // block. A sidebar row whose pin shows on hover moves the pill out of the pin's way.
+      const MARK_CSS = '\n'
+        + 'button:has([data-kadaliao-update-pill]){position:relative}\n'
+        + 'div:hover:has(> button + button) > button [data-kadaliao-update-pill],'
+        + 'div:has(> button + button):has(:focus-visible) > button [data-kadaliao-update-pill]{right:36px!important}\n';
+
+      function injectMarkStyle() {
+        const doc = g.document;
+        if (typeof doc?.createElement !== 'function' || doc.head === null || doc.head === undefined) return () => {};
+        const style = doc.createElement('style');
+        style.setAttribute('data-kadaliao-update-style', self);
+        style.textContent = MARK_CSS;
+        doc.head.appendChild(style);
+        return () => style.remove();
+      }
+
+      /**
+       * The plugin's sidebar glyph with the update mark beside it: a pill at the end of its row (「更新」, 「更新中」,
+       * 「更新失败」, 「待重启」) at the sidebar's 16px, a dot on the glyph on the folded rail's larger size. `options.pill`
+       * true or false fixes which; `options.style` adjusts the pill.
+       */
+      function marks(Glyph, markOptions) {
+        if (Glyph === null || Glyph === undefined) return Glyph;
+        const fixed = typeof markOptions?.pill === 'boolean' ? markOptions.pill : null;
+        const extra = markOptions?.style ?? null;
+        return function KadaliaoUpdateMark(props) {
+          useRedraw();
+          const glyph = h(Glyph, props);
+          const mark = markOf();
+          if (mark === null) return glyph;
+          const error = mark === 'failed';
+          const ink = error ? C.error : MARK_INK;
+          const pill = fixed ?? !(typeof props?.size === 'number' && props.size > 16);
+          if (pill) {
+            return h(
+              'span',
+              { 'data-kadaliao-update-mark': mark, style: { display: 'contents' } },
+              glyph,
+              h(
+                'span',
+                {
+                  'data-kadaliao-update-pill': self,
+                  style: {
+                    position: 'absolute',
+                    top: '50%',
+                    right: 8,
+                    transform: 'translateY(-50%)',
+                    padding: '0 7px',
+                    borderRadius: 9,
+                    background: `color-mix(in srgb, ${ink} 12%, transparent)`,
+                    color: ink,
+                    fontSize: 11,
+                    fontWeight: 400,
+                    lineHeight: '18px',
+                    whiteSpace: 'nowrap',
+                    pointerEvents: 'none',
+                    transition: 'right .12s ease',
+                    ...extra,
+                  },
+                },
+                say(MARK_WORD[mark]),
+              ),
+            );
+          }
+          return h(
+            'span',
+            { 'data-kadaliao-update-mark': mark, style: { position: 'relative', display: 'inline-flex' } },
+            glyph,
+            h('span', {
+              'data-kadaliao-update-dot': self,
+              title: say(MARK_WORD[mark]),
+              style: { position: 'absolute', top: -2, right: -3, width: 7, height: 7, borderRadius: '50%', background: ink, pointerEvents: 'none' },
+            }),
+          );
+        };
+      }
+
       // --- version and repository -------------------------------------------------------------------
 
       // GitHub's mark (Octicons mark-github), drawn in the text colour.
@@ -4261,8 +4373,9 @@ window.__ModuleLoader__.load({
 
       // --- joining ---------------------------------------------------------------------------------
 
-      const api = { opens, opened, check, update, later, skip, close, shown, readStore, choose, outcomeOf, headline, local, handoff, About, version: VERSION, repo: REPO };
+      const api = { opens, marks, markOf, opened, check, update, later, skip, close, shown, readStore, choose, outcomeOf, headline, local, handoff, About, version: VERSION, repo: REPO };
       if (typeof ctx.effect === 'function') {
+        ctx.effect(() => injectMarkStyle(), `${self}: update mark style`);
         ctx.effect(() => {
           handoff.listeners.add(notify);
           return () => {
@@ -4288,7 +4401,8 @@ window.__ModuleLoader__.load({
         local.remote = remote;
         listen('plugin-manager/changed', () => void revalidate(remote).catch(() => {}));
         listen('plugin-manager/update-state', progress);
-        // A copy that replaced one mid-update opens the view Harness closed and reads how it went; a view already open checks now.
+        // A copy that replaced one mid-update opens the view Harness closed and reads how it went. Any other copy checks
+        // once now, so the sidebar entry can say 「更新」 before the view is ever opened.
         const phase = phaseOf();
         if (phase !== undefined) {
           if (phase.reopen === true) {
@@ -4304,7 +4418,7 @@ window.__ModuleLoader__.load({
           }
           void revalidate(remote).catch(() => {});
         } else {
-          maybeCheck();
+          lookNow();
         }
         emit();
         return () => {
@@ -4404,7 +4518,7 @@ window.__ModuleLoader__.load({
         );
         // The gallery: an icon in the left sidebar's panel row, and the main panel it opens.
         ctx.slots.inject('sidebar.panellist', () =>
-          ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 30, label: () => tr('title') }, ImagesGlyph),
+          ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 30, label: () => tr('title') }, updates.marks(ImagesGlyph)),
         );
         // A recipe starts a new conversation with its message in the composer, for the user to send,
         // in the Images workspace: without a workspace the Host would pick the one the person is in.
