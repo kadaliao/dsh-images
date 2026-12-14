@@ -204,99 +204,17 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /**
-     * The small menu a tile's corner button opens: download, copy the prompt, and
-     * (in the gallery) delete. Closes on a click outside or Escape. Its hooks live in
-     * the tile, called on every render (see useTileMenu).
-     */
-    function useTileMenu(open, onClose) {
-      const ref = useRef(null);
-      useEffect(() => {
-        if (!open || typeof document === 'undefined') return undefined;
-        const away = (e) => {
-          if (ref.current && !ref.current.contains(e.target)) onClose();
-        };
-        const key = (e) => {
-          if (e.key === 'Escape') onClose();
-        };
-        document.addEventListener('mousedown', away, true);
-        document.addEventListener('keydown', key, true);
-        return () => {
-          document.removeEventListener('mousedown', away, true);
-          document.removeEventListener('keydown', key, true);
-        };
-      }, [open]);
-      return ref;
-    }
-    function TileMenu({ t, actions, onClose, menuRef: ref }) {
-      return h(
-        'div',
-        {
-          ref,
-          role: 'menu',
-          'data-dsh-images-menu': true,
-          onClick: (e) => e.stopPropagation(),
-          style: {
-            position: 'absolute',
-            top: 40,
-            right: 8,
-            zIndex: 5,
-            minWidth: 150,
-            padding: 4,
-            borderRadius: 10,
-            background: C.layer3,
-            border: `1px solid ${C.border}`,
-            boxShadow: '0 8px 28px rgba(0,0,0,.28)',
-            fontSize: SMALL,
-          },
-        },
-        actions.map((a) =>
-          h(
-            'button',
-            {
-              key: a.id,
-              type: 'button',
-              role: 'menuitem',
-              onClick: () => {
-                onClose();
-                a.run();
-              },
-              style: {
-                display: 'block',
-                width: '100%',
-                textAlign: 'left',
-                font: 'inherit',
-                fontSize: SMALL,
-                padding: '6px 10px',
-                border: 'none',
-                borderRadius: 7,
-                background: 'transparent',
-                color: a.danger ? C.error : C.primary,
-                cursor: 'pointer',
-                lineHeight: 1.7,
-                whiteSpace: 'nowrap',
-              },
-              onMouseEnter: (e) => {
-                e.currentTarget.style.background = C.hover;
-              },
-              onMouseLeave: (e) => {
-                e.currentTarget.style.background = 'transparent';
-              },
-            },
-            t(a.id),
-          ),
-        ),
-      );
-    }
-
     const portal = (node) => (ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined' ? ReactDOM.createPortal(node, document.body) : node);
 
     /**
-     * The menu a right-click on a picture opens, at the pointer: `{open(e), close,
-     * node(items)}`. A clear layer under it takes the next click or right-click
-     * anywhere and only closes the menu, so that click neither closes the viewer
-     * nor opens a tile; Escape closes it too. `items` are `{id, run, danger?}`,
-     * labelled `t(id)`. Its hooks live in the owner, called on every render.
+     * The menu of a picture: `{shown, open(e), openUnder(e), close, node(items)}`.
+     * `open` puts it at the pointer, for a right-click; `openUnder` under the button
+     * that was clicked, right edges in line. It hangs on document.body, since a tile
+     * clips what reaches over its edge. A clear layer under it takes the next click
+     * or right-click anywhere and only closes the menu, so that click neither closes
+     * the viewer nor opens a tile; Escape closes it too. `items` are
+     * `{id, run, danger?}`, labelled `t(id)`. Its hooks live in the owner, called on
+     * every render.
      */
     function useContextMenu(t) {
       const [at, setAt] = useState(null);
@@ -313,10 +231,15 @@ window.__ModuleLoader__.load({
         window.addEventListener('keydown', key, true);
         return () => window.removeEventListener('keydown', key, true);
       }, [at]);
+      // `y` is where the menu starts when it opens down, `above` where it ends when it opens up.
       const open = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        setAt({ x: e.clientX, y: e.clientY });
+        setAt({ x: e.clientX, y: e.clientY, above: e.clientY });
+      };
+      const openUnder = (e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        setAt({ right: r.right, y: r.bottom + 4, above: r.top - 4 });
       };
       const node = (items) => {
         if (!at) return null;
@@ -324,8 +247,9 @@ window.__ModuleLoader__.load({
         const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 1e4;
         const width = 180;
         const height = items.length * 32 + 10;
-        const left = Math.max(4, Math.min(at.x, vw - width - 4));
-        const top = at.y + height > vh - 4 ? Math.max(4, at.y - height) : at.y;
+        const inside = (x) => Math.max(4, Math.min(x, vw - width - 4));
+        const side = at.right === undefined ? { left: inside(at.x) } : { right: inside(vw - at.right) };
+        const top = at.y + height > vh - 4 ? Math.max(4, at.above - height) : at.y;
         const dismiss = (e) => {
           e.stopPropagation();
           e.preventDefault();
@@ -342,7 +266,7 @@ window.__ModuleLoader__.load({
                 'data-dsh-images-context-menu': true,
                 onClick: (e) => e.stopPropagation(),
                 onContextMenu: (e) => e.preventDefault(),
-                style: { position: 'fixed', left, top, minWidth: width, boxSizing: 'border-box', padding: 4, borderRadius: 10, background: 'rgba(44,44,48,.98)', border: '1px solid rgba(255,255,255,.12)', boxShadow: '0 10px 32px rgba(0,0,0,.4)', color: '#fff', fontSize: SMALL },
+                style: { position: 'fixed', ...side, top, minWidth: width, boxSizing: 'border-box', padding: 4, borderRadius: 10, background: 'rgba(44,44,48,.98)', border: '1px solid rgba(255,255,255,.12)', boxShadow: '0 10px 32px rgba(0,0,0,.4)', color: '#fff', fontSize: SMALL },
               },
               items.map((a) =>
                 h(
@@ -371,7 +295,7 @@ window.__ModuleLoader__.load({
           ),
         );
       };
-      return { open, close, node };
+      return { shown: at !== null, open, openUnder, close, node };
     }
 
     /** Put a picture on the clipboard and say how it went through `notify(key)`. */
@@ -417,9 +341,7 @@ window.__ModuleLoader__.load({
      */
     function Tile({ t, item, onOpen, onDelete, caption = null, radius = 12, maxHeight, extraActions = [] }) {
       const [hover, setHover] = useState(false);
-      const [menu, setMenu] = useState(false);
-      const menuRef = useTileMenu(menu, () => setMenu(false));
-      const context = useContextMenu(t);
+      const menu = useContextMenu(t);
       const [flash, flashNode] = useFlash(t);
       const ratio = item.width > 0 && item.height > 0 ? `${item.width} / ${item.height}` : undefined;
       const actions = [
@@ -429,7 +351,13 @@ window.__ModuleLoader__.load({
         ...extraActions,
         ...(onDelete ? [{ id: 'delete', run: () => onDelete(item), danger: true }] : []),
       ];
-      const showControls = hover || menu;
+      const showControls = hover || menu.shown;
+      // The menu's layer covers the tile, and React reports no leave when it goes away:
+      // forget the hover here, and the pointer still being on the tile brings it back.
+      const openMenu = (how) => (e) => {
+        setHover(false);
+        how(e);
+      };
       // With a height cap, the tile is as wide as the picture at that height, so a
       // portrait image gets a narrow tile and a landscape one a wide tile.
       const fitWidth = maxHeight && item.width > 0 && item.height > 0 ? Math.round((maxHeight * item.width) / item.height) : undefined;
@@ -457,10 +385,7 @@ window.__ModuleLoader__.load({
             tabIndex: 0,
             title: t('enlarge'),
             onClick: () => onOpen?.(item),
-            onContextMenu: (e) => {
-              setMenu(false);
-              context.open(e);
-            },
+            onContextMenu: openMenu(menu.open),
             onKeyDown: (e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
@@ -492,12 +417,11 @@ window.__ModuleLoader__.load({
               },
             },
             h(IconButton, { key: 'dl', title: t('download'), onClick: () => download(item) }, h(DownloadIcon)),
-            h(IconButton, { key: 'more', title: t('more'), onClick: () => setMenu((v) => !v) }, h(DotsIcon)),
+            h(IconButton, { key: 'more', title: t('more'), onClick: menu.shown ? menu.close : openMenu(menu.openUnder) }, h(DotsIcon)),
           ),
-          menu ? h(TileMenu, { t, actions, menuRef, onClose: () => setMenu(false) }) : null,
         ),
         caption,
-        context.node(actions),
+        menu.node(actions),
         flashNode,
       );
     }

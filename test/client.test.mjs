@@ -63,7 +63,7 @@ function fakeReact() {
   return { React: react, hooks };
 }
 
-async function loadClient() {
+async function loadClient({ modules = {} } = {}) {
   const { React, hooks } = fakeReact();
   let factory;
   globalThis.window = {
@@ -77,6 +77,7 @@ async function loadClient() {
   new Function('source', `${source}\n//# sourceURL=client.js`)(source);
   const exports = factory((name) => {
     if (name === 'react') return React;
+    if (name in modules) return modules[name];
     throw new Error(`unexpected require ${name}`);
   });
   return { exports, hooks };
@@ -489,20 +490,21 @@ test('the gallery panel lists the newest images first, enlarges one, and removes
   hooks.rewind();
   tree = panel({});
   const tile = findAll(tree, (n) => n.props['data-dsh-images-tile'] === 'b')[0];
-  findAll(tile, (n) => n.props['aria-label'] === 'More')[0].props.onClick({ stopPropagation() {} });
+  const ev = { stopPropagation() {}, currentTarget: { getBoundingClientRect: () => ({ right: 240, top: 80, bottom: 108 }) } };
+  findAll(tile, (n) => n.props['aria-label'] === 'More')[0].props.onClick(ev);
   hooks.rewind();
   tree = panel({});
-  const menu = findAll(tree, (n) => n.props['data-dsh-images-menu'])[0];
+  const menu = findAll(tree, (n) => n.props['data-dsh-images-context-menu'])[0];
   assert.deepEqual(collect(menu), ['Download', 'Copy image', 'Copy prompt', 'Make one like this', 'Make a recipe template', 'Save as a recipe, as is', 'Download with its recipe', 'Remove from gallery']);
   // A template is the model's to make; with no conversation to start, its message is copied.
   const copied = [];
   Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => void copied.push(text) } });
-  findAll(menu, (n) => n.props.role === 'menuitem')[4].props.onClick();
+  findAll(menu, (n) => n.props.role === 'menuitem')[4].props.onClick(ev);
   await flush();
   delete globalThis.navigator.clipboard;
   assert.equal(copied.length, 1);
   assert.match(copied[0], /^Make this gallery picture a reusable recipe of mine \(recipe: image:b\): read its prompt with image_recipes get, .*blanks like \{\{name\}\}.*image_recipes save and fromImage "b"/);
-  findAll(menu, (n) => n.props.role === 'menuitem').at(-1).props.onClick();
+  findAll(menu, (n) => n.props.role === 'menuitem').at(-1).props.onClick(ev);
   await flush();
   assert.deepEqual(posts, [{ url: '/__dsh_images/delete', body: { id: 'b' } }]);
   hooks.rewind();
@@ -510,6 +512,84 @@ test('the gallery panel lists the newest images first, enlarges one, and removes
   assert.match(collect(tree).join(' '), /1 images/);
   assert.match(collect(tree).join(' '), /Copied the message/);
   assert.equal(findAll(tree, (n) => n.type === 'img').length, 1);
+});
+
+test('the ⋯ menu of a tile opens outside the tile, which clips what hangs over it, and stays inside the window', async () => {
+  const createPortal = (node, container) => ({ type: 'portal', props: { container }, children: [node] });
+  const { exports, hooks } = await loadClient({ modules: { 'react-dom': { createPortal } } });
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const items = [{ id: 'wide', url: '/__dsh_images/file/wide', mediaType: 'image/png', width: 1536, height: 640, prompt: 'a wide one', model: 'gpt-image-1', createdAt: Date.now() }];
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ items, hasMore: false, total: 1 }) });
+  const body = { style: {} };
+  globalThis.document = { body, addEventListener() {}, removeEventListener() {} };
+  const keys = [];
+  Object.assign(globalThis.window, {
+    innerWidth: 1000,
+    innerHeight: 800,
+    addEventListener: (type, fn) => void (type === 'keydown' && keys.push(fn)),
+    removeEventListener: (type, fn) => void (keys.includes(fn) && keys.splice(keys.indexOf(fn), 1)),
+  });
+  const ev = { stopPropagation() {}, preventDefault() {} };
+  try {
+    hooks.reset();
+    panel({});
+    await flush();
+    const render = () => {
+      hooks.rewind();
+      const tree = panel({});
+      const tile = findAll(tree, (n) => n.props['data-dsh-images-tile'] === 'wide')[0];
+      const more = findAll(tile, (n) => n.props['aria-label'] === 'More')[0];
+      const controls = findAll(tile, (n) => n.props.style?.opacity !== undefined && n.children.includes(more))[0];
+      return { tile, more, controls, menu: findAll(tile, (n) => n.props.role === 'menu')[0] };
+    };
+    /** Click ⋯ with the button at `top` and its right edge at `right`. */
+    const click = (right, top) => {
+      render().more.props.onClick({ ...ev, currentTarget: { getBoundingClientRect: () => ({ left: right - 28, right, top, bottom: top + 28, width: 28, height: 28 }) } });
+      return render();
+    };
+
+    const start = render();
+    assert.equal(start.menu, undefined);
+    start.tile.props.onMouseEnter();
+    let { tile, controls, menu } = click(588, 100);
+    assert.equal(collect(menu).length, 8);
+    const [portal] = findAll(tile, (n) => n.type === 'portal' && findAll(n, (m) => m === menu).length > 0);
+    assert.equal(tile.props.style.overflow, 'hidden');
+    assert.ok(portal, 'the menu is not inside the tile');
+    assert.equal(portal.props.container, body);
+    // Under the button, its right edge on the button's; the button stays in sight.
+    assert.equal(menu.props.style.position, 'fixed');
+    assert.equal(menu.props.style.top, 132);
+    assert.equal(menu.props.style.right, 1000 - 588);
+    assert.equal(controls.props.style.opacity, 1);
+
+    // The button again, a click anywhere else and Escape each close it; the controls go
+    // with it, as no leave is reported for a pointer that was on the menu's layer.
+    ({ controls, menu } = click(588, 100));
+    assert.equal(menu, undefined);
+    assert.equal(controls.props.style.opacity, 0);
+    ({ tile } = click(588, 100));
+    findAll(tile, (n) => n.props['data-dsh-images-context-layer'])[0].props.onClick(ev);
+    assert.equal(render().menu, undefined);
+    assert.ok(click(588, 100).menu);
+    keys.at(-1)({ ...ev, key: 'Escape' });
+    assert.equal(render().menu, undefined);
+
+    // Above the button near the bottom of the window, and never past an edge.
+    const height = 8 * 32 + 10;
+    assert.equal(click(588, 700).menu.props.style.top, 700 - 4 - height);
+    click(588, 700);
+    ({ menu } = click(100, 100));
+    assert.equal(1000 - menu.props.style.right - menu.props.style.minWidth, 4);
+    click(100, 100);
+    globalThis.window.innerHeight = 300;
+    assert.equal(click(588, 150).menu.props.style.top, 4);
+  } finally {
+    hooks.runCleanups();
+    delete globalThis.document;
+  }
 });
 
 test('the gallery viewer opens the conversation a picture came from, and says why when it cannot', async () => {
