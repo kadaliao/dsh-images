@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'images';
     // This client half's version; test/updates.test.mjs keeps it equal to package.json.
-    const VERSION = '0.13.1';
+    const VERSION = '0.13.2';
     // The version and GitHub link beside the panel's title, from the shared update block once apply(ctx) has run.
     let About = null;
     const TOOL_NAME = 'generate_image';
@@ -4463,7 +4463,10 @@ window.__ModuleLoader__.load({
 
       /** This plugin as Harness lists it: null when the list could not be read, undefined when it is not there. */
       async function mine(remote) {
-        const answer = await call(remote, 'listBundles');
+        // Harness's client refuses a call with the wrong number of arguments: `listBundles` takes one since 0.3.0-rc.4
+        // (which bundles to list) and took none before.
+        let answer = await call(remote, 'listBundles', {});
+        if (!answer.ok) answer = await call(remote, 'listBundles');
         if (!answer.ok || !Array.isArray(answer.value)) return null;
         return answer.value.find((bundle) => bundle !== null && typeof bundle === 'object' && bundle.name === self && bundle.installed !== false);
       }
