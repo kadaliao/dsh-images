@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { afterEach } from 'node:test';
 
-import { TOOL_NAME, apply, renderResult, settingsOf, usedModels } from '../index.js';
+import { TOOL_NAME, apply, generate, mergeSettings, renderResult, saveSessionCopy, settingsOf, usedModels } from '../index.js';
+import { createStore } from '../lib/store.mjs';
 import { PNG_KEYWORD, decodeRecipe, encodeRecipe, pngText, recipeInPng } from '../lib/recipes.mjs';
 import { LITELLM_SAMPLE, PNG_2x3, sheetPng } from './fixtures.mjs';
 
@@ -19,7 +20,7 @@ afterEach(() => {
  * provider profile, a credentials service, an attachment store and the web
  * server's routes. `reply` is what the provider answers.
  */
-function harness({ home, config = { model: 'gpt-image-1' }, reply, status = 200, attachments = true, catalog = LITELLM_SAMPLE, community, workspaceRegistry } = {}) {
+function harness({ home, config = { model: 'gpt-image-1' }, reply, status = 200, attachments = true, catalog = LITELLM_SAMPLE, community, workspaceRegistry, workingDirectory } = {}) {
   process.env.DSH_HOME = home ?? mkdtempSync(join(tmpdir(), 'images-home-'));
   const tools = new Map();
   const routes = new Map();
@@ -66,6 +67,7 @@ function harness({ home, config = { model: 'gpt-image-1' }, reply, status = 200,
     },
     agentDefaultModel: { currentSelection: () => ({ provider: 'magpie', model: 'auto/x' }) },
     workspaceRegistry,
+    ...(workingDirectory !== undefined ? { workingDirectory } : {}),
     attachments: attachments
       ? {
           saveImage: async ({ data, mediaType, name }) => ({ attachmentId: `sha256:${data.length}`, mediaType, bytes: data.length, width: 2, height: 3, name }),
@@ -143,7 +145,7 @@ function harness({ home, config = { model: 'gpt-image-1' }, reply, status = 200,
   }
   const exec = { signal: new AbortController().signal, agent: { session: { id: 's1', requestHeader: () => ({ config: { provider: 'magpie', model: 'auto/x' } }) } } };
   const run = (args) => tools.get(TOOL_NAME).execute(args, exec);
-  return { tools, calls, request, run, commands, unload, vault, home: process.env.DSH_HOME };
+  return { tools, calls, request, run, commands, unload, vault, home: process.env.DSH_HOME, ctx, exec };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
@@ -174,12 +176,16 @@ test('the workspace route makes the Images workspace: its folder, registered onc
 });
 
 test('settings normalize', () => {
-  assert.deepEqual(settingsOf(undefined), { enabled: true, provider: '', model: '', baseURL: '', apiKeyEnv: '', size: '1024x1024', quality: '', pricePerImage: 0, currency: 'USD', editTransport: 'auto', priceCatalog: '', timeoutMs: 180_000, workdir: '' });
+  assert.deepEqual(settingsOf(undefined), { enabled: true, provider: '', model: '', baseURL: '', apiKeyEnv: '', size: '1024x1024', quality: '', pricePerImage: 0, currency: 'USD', editTransport: 'auto', priceCatalog: '', timeoutMs: 180_000, workdir: '', saveToSession: false });
   assert.equal(settingsOf({ editTransport: ' inline ' }).editTransport, 'inline');
   assert.equal(settingsOf({ editTransport: 'nonsense' }).editTransport, 'auto');
   assert.equal(settingsOf({ priceCatalog: false }).priceCatalog, 'off');
   assert.equal(settingsOf({ model: ' x ', timeoutMs: 5 }).model, 'x');
   assert.equal(settingsOf({ timeoutMs: 5 }).timeoutMs, 5);
+  assert.equal(settingsOf({ saveToSession: true }).saveToSession, true);
+  assert.equal(settingsOf({ saveToSession: false }).saveToSession, false);
+  assert.equal(settingsOf({ saveToSession: 'true' }).saveToSession, false);
+  assert.equal(settingsOf({ saveToSession: 1 }).saveToSession, false);
 });
 
 test('the tool asks the session\'s provider for the image, saves it, and the result carries the picture', async () => {
@@ -897,4 +903,289 @@ test('an index names its own categories; the listing gives each once, the earlie
   // Without the source that named it, a category is named by the next one that does.
   listing = await post({ action: 'sources', urls: ['https://example.com/dsh-images-recipes/team.json'] });
   assert.deepEqual(listing.categories.map((c) => [c.key, c.label.en]), [['portrait', 'People'], ['anime', 'Anime']]);
+});
+
+// --- saveToSession ---------------------------------------------------------------------
+
+const JPEG_32x16 = Buffer.from('ffd8ffe000104a46494600010100000100010000ffc0000b080010002003012200ffd9', 'hex');
+// Minimal lossless WebP (VP8L) header: 2×3.
+const WEBP_2x3 = (() => {
+  const buf = Buffer.alloc(25);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(17, 4);
+  buf.write('WEBPVP8L', 8, 'ascii');
+  buf.writeUInt32LE(5, 16);
+  buf[20] = 0x2f;
+  buf.writeUInt32LE((2 - 1) | ((3 - 1) << 14), 21);
+  return buf;
+})();
+
+test('saveToSession defaults to off, respects strict booleans, overrides patch and persists', async () => {
+  const baseFalse = settingsOf({ model: 'gpt-image-1' });
+  const baseTrue = settingsOf({ model: 'gpt-image-1', saveToSession: true });
+  assert.equal(mergeSettings(baseFalse, {}).saveToSession, false);
+  assert.equal(mergeSettings(baseTrue, {}).saveToSession, true);
+  assert.equal(mergeSettings(baseTrue, { saveToSession: false }).saveToSession, false);
+  assert.equal(mergeSettings(baseFalse, { saveToSession: true }).saveToSession, true);
+  assert.equal(mergeSettings(baseTrue, { saveToSession: null }).saveToSession, true);
+  assert.equal(mergeSettings(baseTrue, { saveToSession: '' }).saveToSession, true);
+  assert.equal(mergeSettings(baseFalse, { saveToSession: 'true' }).saveToSession, false);
+  assert.equal(mergeSettings(baseTrue, { saveToSession: 'false' }).saveToSession, true);
+
+  // Default off: nothing written to session dir even when the session has one.
+  const sessionDir = mkdtempSync(join(tmpdir(), 'images-session-off-'));
+  const off = harness({ config: { model: 'gpt-image-1' }, workingDirectory: { get: () => sessionDir } });
+  let s = await off.request('/__dsh_images/settings');
+  assert.equal(s.values.saveToSession, false);
+  assert.equal(s.defaults.saveToSession, false);
+  const vOff = await off.run({ prompt: 'still off' });
+  assert.equal(vOff.images[0].sessionPath, undefined);
+  assert.equal(vOff.images[0].sessionError, undefined);
+  assert.equal(existsSync(join(sessionDir, 'dsh-image')), false);
+  assert.doesNotMatch(renderResult({}, vOff)[0].text, /also copied to|could not copy/);
+  off.unload();
+
+  // Patch true: drawer can explicitly turn it off, persist across restart, and clear back to patch.
+  const home = mkdtempSync(join(tmpdir(), 'images-home-save-'));
+  const on = harness({ home, config: { model: 'gpt-image-1', saveToSession: true }, workingDirectory: { get: () => sessionDir } });
+  s = await on.request('/__dsh_images/settings');
+  assert.equal(s.values.saveToSession, true);
+  assert.equal(s.defaults.saveToSession, true);
+  // Non-boolean strings are ignored and never coerced.
+  s = await on.request('/__dsh_images/settings', { method: 'POST', body: { saveToSession: 'false' } });
+  assert.equal(s.values.saveToSession, true);
+  // Explicit boolean false overrides patch true.
+  s = await on.request('/__dsh_images/settings', { method: 'POST', body: { saveToSession: false } });
+  assert.equal(s.values.saveToSession, false);
+  const vOverridden = await on.run({ prompt: 'overridden off' });
+  assert.equal(existsSync(join(sessionDir, 'dsh-image')), false);
+  assert.equal(vOverridden.images[0].sessionPath, undefined);
+  on.unload();
+
+  // Persists across restart.
+  const restarted = harness({ home, config: { model: 'gpt-image-1', saveToSession: true }, workingDirectory: { get: () => sessionDir } });
+  s = await restarted.request('/__dsh_images/settings');
+  assert.equal(s.values.saveToSession, false);
+  // Clearing override (null or '') falls back to patch true.
+  s = await restarted.request('/__dsh_images/settings', { method: 'POST', body: { saveToSession: null } });
+  assert.equal(s.values.saveToSession, true);
+  s = await restarted.request('/__dsh_images/settings', { method: 'POST', body: { saveToSession: false } });
+  assert.equal(s.values.saveToSession, false);
+  s = await restarted.request('/__dsh_images/settings', { method: 'POST', body: { saveToSession: '' } });
+  assert.equal(s.values.saveToSession, true);
+});
+
+test('saveToSession copies multiple static formats and GIFs (without sprite sheet) into <session>/dsh-image/', async () => {
+  const sessionDir = mkdtempSync(join(tmpdir(), 'images-session-multi-'));
+  const h = harness({
+    config: { model: 'gpt-image-1', saveToSession: true },
+    workingDirectory: { get: () => sessionDir },
+    reply: {
+      data: [
+        { b64_json: PNG_2x3.toString('base64') },
+        { b64_json: JPEG_32x16.toString('base64') },
+        { b64_json: WEBP_2x3.toString('base64') },
+      ],
+    },
+  });
+  const tool = h.tools.get(TOOL_NAME);
+  const value = await h.run({ prompt: 'three formats', n: 3 });
+  assert.equal(value.ok, true);
+  assert.equal(value.images.length, 3);
+  const expected = [
+    { ext: 'png', bytes: PNG_2x3 },
+    { ext: 'jpg', bytes: JPEG_32x16 },
+    { ext: 'webp', bytes: WEBP_2x3 },
+  ];
+  for (let i = 0; i < 3; i += 1) {
+    const img = value.images[i];
+    const wantPath = join(sessionDir, 'dsh-image', `${img.id}.${expected[i].ext}`);
+    assert.equal(img.sessionPath, wantPath);
+    assert.equal(img.sessionError, undefined);
+    assert.ok(existsSync(img.path), 'gallery copy still exists');
+    assert.ok(existsSync(wantPath), 'session copy exists');
+    assert.equal(readFileSync(wantPath).equals(expected[i].bytes), true);
+  }
+  const rendered = renderResult({}, value)[0].text;
+  for (const img of value.images) assert.ok(rendered.includes(`also copied to ${img.sessionPath}`));
+  assert.equal(tool.output.presentationMeta({}, value).sessionCopyErrors, undefined);
+  h.unload();
+
+  // Animated GIF: only the final .gif is copied; sprite sheet stays in gallery only.
+  const gifSessionDir = mkdtempSync(join(tmpdir(), 'images-session-gif-'));
+  const sheet = await sheetPng(2, 2, 8);
+  const g = harness({
+    config: { model: 'gpt-image-1.5', saveToSession: true },
+    workingDirectory: { get: () => gifSessionDir },
+    reply: { data: [{ b64_json: sheet.toString('base64') }] },
+  });
+  const gifVal = await g.run({ prompt: 'a bouncing dot', frames: 4 });
+  const [gifImg] = gifVal.images;
+  const gifCopy = join(gifSessionDir, 'dsh-image', `${gifImg.id}.gif`);
+  assert.equal(gifImg.sessionPath, gifCopy);
+  assert.deepEqual(readdirSync(join(gifSessionDir, 'dsh-image')), [`${gifImg.id}.gif`]);
+  assert.equal(readFileSync(gifCopy).equals(readFileSync(gifImg.path)), true);
+  assert.equal(readFileSync(gifCopy).toString('latin1', 0, 6), 'GIF89a');
+  const gifText = renderResult({}, gifVal)[0].text;
+  assert.ok(gifText.includes(`also copied to ${gifCopy}`));
+  assert.ok(gifText.includes(`its sprite sheet is at ${gifImg.sheetPath}`));
+});
+
+test('saveToSession isolates missing working directory and never falls back to process.cwd() or Images workspace', async () => {
+  const workdir = mkdtempSync(join(tmpdir(), 'images-ws-nofallback-'));
+  const prevCwd = process.cwd();
+  const fakeCwd = mkdtempSync(join(tmpdir(), 'images-proc-cwd-'));
+  process.chdir(fakeCwd);
+  try {
+    // Also place a relative input image in process.cwd() to confirm resolveInputs keeps its fallback.
+    writeFileSync(join(fakeCwd, 'rel-input.png'), PNG_2x3);
+    const h = harness({ config: { model: 'gpt-image-1', saveToSession: true, workdir } });
+    const tool = h.tools.get(TOOL_NAME);
+    const value = await h.run({ prompt: 'with relative input', images: ['rel-input.png'] });
+    assert.equal(value.ok, true);
+    assert.equal(h.calls.filter((c) => c.url.includes('/images/')).length, 1, 'no retry on copy failure');
+    assert.ok(existsSync(value.images[0].path), 'gallery copy still exists');
+    assert.equal(value.images[0].sessionPath, undefined);
+    assert.match(value.images[0].sessionError, /no working directory/);
+    assert.equal(existsSync(join(fakeCwd, 'dsh-image')), false, 'never falls back to process.cwd()');
+    assert.equal(existsSync(join(workdir, 'dsh-image')), false, 'never falls back to Images workdir');
+    const text = renderResult({}, value)[0].text;
+    assert.match(text, /could not copy to the session folder \(the session has no working directory\)/);
+    assert.match(text, /copying to the session folder \(dsh-image\/\) failed/);
+    assert.deepEqual(tool.output.presentationMeta({}, value).sessionCopyErrors, [value.images[0].sessionError]);
+  } finally {
+    process.chdir(prevCwd);
+  }
+});
+
+test('saveToSession isolates unwritable directories, symlinks, path boundaries, file conflicts and partial failures', async () => {
+  // 1. Symlinked dsh-image directory pointing outside sessionDir is refused.
+  const sessionLink = mkdtempSync(join(tmpdir(), 'images-session-sym-'));
+  const outside = mkdtempSync(join(tmpdir(), 'images-outside-'));
+  symlinkSync(outside, join(sessionLink, 'dsh-image'));
+  const hSym = harness({ config: { model: 'gpt-image-1', saveToSession: true }, workingDirectory: { get: () => sessionLink } });
+  const vSym = await hSym.run({ prompt: 'sym' });
+  assert.equal(vSym.ok, true);
+  assert.equal(vSym.images[0].sessionPath, undefined);
+  assert.match(vSym.images[0].sessionError, /symbolic link/);
+  assert.deepEqual(readdirSync(outside), [], 'nothing written through the symlink');
+  hSym.unload();
+
+  // Dangling symlink and invalid filename boundary check directly.
+  const sessionDangling = mkdtempSync(join(tmpdir(), 'images-session-dangling-'));
+  symlinkSync(join(outside, 'does-not-exist'), join(sessionDangling, 'dsh-image'));
+  assert.match(saveSessionCopy(sessionDangling, 'abc-123', 'png', PNG_2x3).error, /symbolic link/);
+  assert.match(saveSessionCopy(sessionDangling, '../escape', 'png', PNG_2x3).error, /invalid image filename/);
+
+  // 2. dsh-image exists as a regular file -> refused, generation still succeeds.
+  const sessionFile = mkdtempSync(join(tmpdir(), 'images-session-file-'));
+  writeFileSync(join(sessionFile, 'dsh-image'), 'not a dir');
+  const hFile = harness({ config: { model: 'gpt-image-1', saveToSession: true }, workingDirectory: { get: () => sessionFile } });
+  const vFile = await hFile.run({ prompt: 'file blocker' });
+  assert.equal(vFile.ok, true);
+  assert.match(vFile.images[0].sessionError, /not a directory/);
+  assert.equal(readFileSync(join(sessionFile, 'dsh-image'), 'utf8'), 'not a dir');
+  hFile.unload();
+
+  // 3. Unwritable directory (skip permission check only when running as root).
+  if (typeof process.getuid !== 'function' || process.getuid() !== 0) {
+    const roSession = mkdtempSync(join(tmpdir(), 'images-session-ro-'));
+    chmodSync(roSession, 0o555);
+    try {
+      const hRo = harness({ config: { model: 'gpt-image-1', saveToSession: true }, workingDirectory: { get: () => roSession } });
+      const vRo = await hRo.run({ prompt: 'ro dir' });
+      assert.equal(vRo.ok, true);
+      assert.ok(existsSync(vRo.images[0].path));
+      assert.equal(vRo.images[0].sessionPath, undefined);
+      assert.ok(vRo.images[0].sessionError);
+      assert.equal(hRo.calls.filter((c) => c.url.includes('/images/')).length, 1);
+      hRo.unload();
+    } finally {
+      chmodSync(roSession, 0o755);
+    }
+  }
+
+  // 4. File conflict (exclusive create) and partial copy failure in a 2-image call.
+  const partialSession = mkdtempSync(join(tmpdir(), 'images-session-partial-'));
+  mkdirSync(join(partialSession, 'dsh-image'));
+  // Predict the exact ids newId() produces for the two images, and pre-create image 2's file.
+  const fixedNow = 1_700_000_000_000;
+  const rands = [0.123456789, 0.987654321];
+  const expectedId2 = `${fixedNow.toString(36)}-${rands[1].toString(36).slice(2, 8).padEnd(6, '0')}`;
+  const sentinel = Buffer.from('existing-do-not-overwrite');
+  const conflictFile = join(partialSession, 'dsh-image', `${expectedId2}.png`);
+  writeFileSync(conflictFile, sentinel);
+  const origNow = Date.now;
+  const origRandom = Math.random;
+  let randIdx = 0;
+  Date.now = () => fixedNow;
+  Math.random = () => rands[randIdx++] ?? 0.5;
+  try {
+    const hPartial = harness({
+      config: { model: 'gpt-image-1', saveToSession: true },
+      workingDirectory: { get: () => partialSession },
+      reply: { data: [{ b64_json: PNG_2x3.toString('base64') }, { b64_json: PNG_2x3.toString('base64') }] },
+    });
+    const tool = hPartial.tools.get(TOOL_NAME);
+    const val = await hPartial.run({ prompt: 'two images', n: 2 });
+    assert.equal(val.ok, true);
+    assert.equal(val.images.length, 2);
+    // Image 1 copied cleanly.
+    assert.equal(val.images[0].sessionPath, join(partialSession, 'dsh-image', `${val.images[0].id}.png`));
+    assert.equal(val.images[0].sessionError, undefined);
+    assert.equal(readFileSync(val.images[0].sessionPath).equals(PNG_2x3), true);
+    // Image 2 conflicted and was NOT overwritten.
+    assert.equal(val.images[1].id, expectedId2);
+    assert.equal(val.images[1].sessionPath, undefined);
+    assert.match(val.images[1].sessionError, /already exists/);
+    assert.equal(readFileSync(conflictFile).equals(sentinel), true);
+    // Both gallery files exist, provider called once, and model & meta reflect the partial failure.
+    assert.ok(existsSync(val.images[0].path) && existsSync(val.images[1].path));
+    assert.equal(hPartial.calls.filter((c) => c.url.includes('/images/')).length, 1);
+    const rendered = renderResult({}, val)[0].text;
+    assert.ok(rendered.includes(`also copied to ${val.images[0].sessionPath}`));
+    assert.match(rendered, /could not copy to the session folder \(file already exists/);
+    assert.match(rendered, /failed for 1 of 2 images/);
+    assert.deepEqual(tool.output.presentationMeta({}, val).sessionCopyErrors, [val.images[1].sessionError]);
+    hPartial.unload();
+  } finally {
+    Date.now = origNow;
+    Math.random = origRandom;
+  }
+});
+
+test('removing from gallery or evicting old gallery items keeps session folder copies intact', async () => {
+  const sessionDir = mkdtempSync(join(tmpdir(), 'images-session-lifecycle-'));
+  const sheet = await sheetPng(2, 2, 8);
+  const h = harness({
+    config: { model: 'gpt-image-1.5', saveToSession: true },
+    workingDirectory: { get: () => sessionDir },
+    reply: { data: [{ b64_json: sheet.toString('base64') }] },
+  });
+  const gif = await h.run({ prompt: 'keep after remove', frames: 4 });
+  const [img] = gif.images;
+  assert.ok(existsSync(img.sessionPath));
+  assert.deepEqual(await h.request('/__dsh_images/delete', { method: 'POST', body: { id: img.id } }), { ok: true });
+  assert.equal(existsSync(img.path), false, 'gallery GIF removed');
+  assert.equal(existsSync(img.sheetPath), false, 'gallery sheet removed');
+  assert.equal(existsSync(img.sessionPath), true, 'session folder copy remains after gallery delete');
+  h.unload();
+
+  // Automatic gallery eviction past the keep limit also leaves session copies untouched.
+  const evictHome = mkdtempSync(join(tmpdir(), 'images-home-evict-'));
+  const hEvict = harness({
+    home: evictHome,
+    config: { model: 'gpt-image-1', saveToSession: true },
+    workingDirectory: { get: () => sessionDir },
+  });
+  const tinyStore = createStore(join(evictHome, 'cache', 'images-tiny'), { keep: 1 });
+  const cfg = settingsOf({ model: 'gpt-image-1', saveToSession: true });
+  const first = await generate(hEvict.ctx, cfg, tinyStore, { prompt: 'first' }, hEvict.exec);
+  const second = await generate(hEvict.ctx, cfg, tinyStore, { prompt: 'second' }, hEvict.exec);
+  tinyStore.flush();
+  assert.equal(tinyStore.size(), 1);
+  assert.equal(existsSync(first.images[0].path), false, 'evicted gallery file is gone');
+  assert.equal(existsSync(first.images[0].sessionPath), true, 'evicted image copy in session folder stays');
+  assert.equal(readFileSync(first.images[0].sessionPath).equals(PNG_2x3), true);
+  assert.equal(existsSync(second.images[0].sessionPath), true);
 });

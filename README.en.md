@@ -259,6 +259,19 @@ instructions to itself.
   skipped (`img26` finds `gpt-image-2.6-sunburst`), and price-list names take the routing prefix
   the field already has (`sub2api/`), or the one you type. Any other id can still be typed. Under
   the field the drawer says how that model will be billed.
+- **Saving** — **Save generated images to the session folder** (off by default; global across every
+  conversation, taking effect on the next picture). When on, each `generate_image` call still saves
+  to the gallery and attachment store as usual, and also writes a copy of every finished picture to
+  `<session working directory>/dsh-image/<id>.<ext>` (creating `dsh-image/` when missing; PNG, JPEG
+  and WebP are copied as is, and GIF copies only the final `.gif`, keeping the sprite sheet in the
+  gallery). Copies only go to the current session's own working directory and never fall back to the
+  process directory or the Images workspace; a symlinked `dsh-image/` and existing files at the same
+  path are refused rather than followed or overwritten. Copy errors are isolated per image and
+  reported in the tool result and under the picture without failing or retrying generation. Copies
+  are independent of the gallery: removing a picture from the gallery or the 2000-image gallery
+  cleanup never deletes them, so they use extra disk space in the project folder (and show up as
+  untracked files in a Git repository). When enabled, the tool result also includes each copy's path
+  (or why copying failed) so the model can tell you where the file lives when asked.
 - **Billing** — a price per image and a currency, used only for a model that neither reports
   usage nor appears in any price list. Below it: the state of the LiteLLM price list, with
   **Update**, and how many pictures were made and what they cost, by model.
@@ -289,6 +302,7 @@ drawer's values take precedence, and clearing a field in the drawer falls back t
 | `enabled` | `true` | `false` keeps the gallery but offers no tool to the model; `/images on` and `/images off` flip it at runtime. |
 | `timeoutMs` | `180000` | How long one request may take. |
 | `workdir` | `~/.dsh/images/workspace` | The folder of the Images workspace, where a recipe's conversation starts. |
+| `saveToSession` | `false` | When `true`, also saves a copy of each finished picture to `<session working directory>/dsh-image/<id>.<ext>`; the drawer's value takes precedence. |
 
 ```yaml
 - id: images
@@ -370,7 +384,10 @@ so the tool result carries the image itself (`{ type: 'image' }`) and the conver
 under `~/.dsh/cache/images/files/`, with an index of prompt, model, size and session, which is what
 the panel reads through loopback routes on the Harness web server. With `frames`, the
 sprite sheet goes to the attachment store and the GIF built from it (`lib/animate.mjs`: PNG decoding,
-median-cut palette and LZW in plain JavaScript, no dependencies) to the gallery.
+median-cut palette and LZW in plain JavaScript, no dependencies) to the gallery. When `saveToSession`
+is on, the finished bytes are also copied into `<session working directory>/dsh-image/<id>.<ext>`
+(independent of the gallery index and cleanup), and the copy path or copy failure is included in the
+tool result for the model to read.
 
 Recipes live in `lib/recipes.mjs` (the format, templates, recipe codes and PNG text chunks) and
 `lib/library.mjs` (built-in, own and community recipes behind one list of refs: `builtin:…`,
