@@ -11,9 +11,9 @@
  * @module @kadaliao/dsh-images
  */
 
-import { chmodSync, createReadStream, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants as fsConstants, createReadStream, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildEditForm, buildInlineImageBody, buildRequest, dimensionsOf, editsEndpoint, extensionOf, imagesEndpoint, parseReply, errorMessage, prefersInlineImages, sniffMediaType, INPUT_TYPES, MAX_INPUT_IMAGES, SIZES } from './lib/provider.mjs';
@@ -57,8 +57,10 @@ const WORKSPACE_ROUTE = '/__dsh_images/workspace';
 
 /** The credential reference the stored API key lives under. */
 export const KEY_REF = 'DSH_IMAGES_API_KEY';
+/** Subfolder under a session's working directory for optional copies of generated images. */
+export const SESSION_IMAGE_DIR = 'dsh-image';
 /** Fields the settings panel may set; everything else on the row stays as configured. */
-const PANEL_FIELDS = ['provider', 'baseURL', 'model', 'size', 'quality', 'pricePerImage', 'currency'];
+const PANEL_FIELDS = ['provider', 'baseURL', 'model', 'size', 'quality', 'pricePerImage', 'currency', 'saveToSession'];
 
 /** How long a picture's price waits for a first catalog download. */
 const CATALOG_WAIT_MS = 8000;
@@ -106,6 +108,8 @@ export function settingsOf(config) {
     timeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : DEFAULT_TIMEOUT_MS,
     // The folder of the Images workspace, where a recipe's conversation starts; '' for the default.
     workdir: str(c.workdir),
+    // When true, each finished image is also copied into `<session cwd>/dsh-image/<id>.<ext>`.
+    saveToSession: c.saveToSession === true,
   };
 }
 
@@ -125,7 +129,9 @@ export function mergeSettings(base, saved) {
       const n = Number(value);
       if (Number.isFinite(n) && n >= 0) out.pricePerImage = n;
     } else if (key === 'currency') out.currency = String(value).toUpperCase();
-    else out[key] = String(value).trim();
+    else if (key === 'saveToSession') {
+      if (typeof value === 'boolean') out.saveToSession = value;
+    } else out[key] = String(value).trim();
   }
   return out;
 }
@@ -403,16 +409,115 @@ async function download(url, signal) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-/** The session's working directory, for a relative input path. */
-function cwdOf(ctx, exec) {
+/** The session's own working directory, or '' when this call has none. */
+export function sessionCwdOf(ctx, exec) {
   try {
     const session = exec?.agent?.session;
     const dir = session ? ctx.get('workingDirectory')?.get?.(session) : undefined;
-    if (typeof dir === 'string' && dir !== '') return dir;
+    if (typeof dir === 'string' && dir.trim() !== '') return dir.trim();
   } catch {
-    // The process's own below.
+    // No working directory service, or this session has none.
   }
-  return process.cwd();
+  return '';
+}
+
+/** The session's working directory, for a relative input path. */
+function cwdOf(ctx, exec) {
+  return sessionCwdOf(ctx, exec) || process.cwd();
+}
+
+/**
+ * Save one finished picture into `<sessionDir>/dsh-image/<id>.<ext>`.
+ * Never throws: returns `{ path }` on success or `{ error }` on failure.
+ * Refuses symlinked `dsh-image` folders, checks path boundaries, and uses
+ * exclusive creation so existing files are never overwritten.
+ * @param {string} sessionDir
+ * @param {string} id
+ * @param {string} ext
+ * @param {Uint8Array} bytes
+ * @returns {{ path: string } | { error: string }}
+ */
+export function saveSessionCopy(sessionDir, id, ext, bytes) {
+  const dir = typeof sessionDir === 'string' ? sessionDir.trim() : '';
+  if (dir === '' || !isAbsolute(dir)) {
+    return { error: 'the session has no working directory' };
+  }
+  const safeName = `${id}.${ext}`;
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(safeName) || safeName.includes('..')) {
+    return { error: `invalid image filename "${safeName}"` };
+  }
+  const resolved = resolvePath(dir);
+  let root;
+  try {
+    root = realpathSync(resolved);
+    if (!statSync(root).isDirectory()) {
+      return { error: `session working directory is not a directory: ${resolved}` };
+    }
+  } catch (error) {
+    return { error: `session working directory is not accessible: ${error?.code === 'ENOENT' ? 'not found' : error?.message ?? error}` };
+  }
+
+  const displayDir = join(resolved, SESSION_IMAGE_DIR);
+  const targetDir = join(root, SESSION_IMAGE_DIR);
+  const checkTargetDir = () => {
+    const st = lstatSync(targetDir);
+    if (st.isSymbolicLink()) return `refused to write through symbolic link ${displayDir}`;
+    if (!st.isDirectory()) return `${displayDir} exists and is not a directory`;
+    return '';
+  };
+
+  try {
+    let existed = false;
+    try {
+      const bad = checkTargetDir();
+      if (bad !== '') return { error: bad };
+      existed = true;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    if (!existed) {
+      try {
+        mkdirSync(targetDir);
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+        const bad = checkTargetDir();
+        if (bad !== '') return { error: bad };
+      }
+    }
+    const realTarget = realpathSync(targetDir);
+    if (relative(root, realTarget) !== SESSION_IMAGE_DIR) {
+      return { error: 'refused to write outside the session working directory' };
+    }
+    const realDest = join(realTarget, safeName);
+    if (relative(realTarget, realDest) !== safeName) {
+      return { error: `refused to write outside ${SESSION_IMAGE_DIR}` };
+    }
+    const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+    const fd = openSync(realDest, flags, 0o666);
+    let ok = false;
+    try {
+      let written = 0;
+      while (written < bytes.byteLength) {
+        written += writeSync(fd, bytes, written, bytes.byteLength - written);
+      }
+      ok = true;
+    } finally {
+      closeSync(fd);
+      if (!ok) {
+        try {
+          rmSync(realDest, { force: true });
+        } catch {
+          // Best-effort cleanup of a partial write.
+        }
+      }
+    }
+    return { path: join(displayDir, safeName) };
+  } catch (error) {
+    if (error?.code === 'EEXIST') {
+      return { error: `file already exists: ${join(displayDir, safeName)}` };
+    }
+    return { error: error?.message ?? String(error) };
+  }
 }
 
 /** Bytes of a file, or a readable error naming what was asked for. */
@@ -557,6 +662,7 @@ export async function generate(ctx, settings, store, args, exec, keys, priceOf, 
 
   const attachments = ctx.get('attachments');
   const sessionId = String(exec?.agent?.session?.id ?? '');
+  const sessionDir = settings.saveToSession ? sessionCwdOf(ctx, exec) : '';
   const images = [];
   for (const reply of replies) {
     const drawn = reply.b64 ? new Uint8Array(Buffer.from(reply.b64, 'base64')) : await download(reply.url, signal);
@@ -589,7 +695,8 @@ export async function generate(ctx, settings, store, args, exec, keys, priceOf, 
       mediaType = 'image/gif';
       animation = { frames: gif.frames, delayMs: gif.delayMs, grid: `${layout.cols}x${layout.rows}` };
     }
-    const file = store.pathFor(id, extensionOf(mediaType));
+    const ext = extensionOf(mediaType);
+    const file = store.pathFor(id, ext);
     writeFileSync(file, bytes);
     const dims = dimensionsOf(bytes);
     const item = {
@@ -615,6 +722,7 @@ export async function generate(ctx, settings, store, args, exec, keys, priceOf, 
       ...(usage ? { usage } : {}),
     };
     store.add(item);
+    const sessionCopy = settings.saveToSession ? saveSessionCopy(sessionDir, id, ext, bytes) : undefined;
     images.push({
       id,
       path: file,
@@ -622,6 +730,8 @@ export async function generate(ctx, settings, store, args, exec, keys, priceOf, 
       width: item.width,
       height: item.height,
       ...(animation ? { animation, sheetPath: sheetFile } : {}),
+      ...(sessionCopy?.path ? { sessionPath: sessionCopy.path } : {}),
+      ...(sessionCopy?.error ? { sessionError: sessionCopy.error } : {}),
       ...(ref
         ? {
             image: {
@@ -682,8 +792,13 @@ export function renderResult(_args, value) {
   const lines = images.map((img, i) => {
     const dims = img.width && img.height ? `${img.width}×${img.height}` : 'unknown size';
     const anim = img.animation ? ` animated, ${img.animation.frames} frames at ${img.animation.delayMs}ms, looping` : '';
+    const copy = img.sessionPath
+      ? `; also copied to ${img.sessionPath}`
+      : img.sessionError
+        ? `; could not copy to the session folder (${img.sessionError})`
+        : '';
     const sheet = img.sheetPath ? `; its sprite sheet is at ${img.sheetPath}${img.image ? ' and is the picture attached below' : ''}` : '';
-    return `${images.length > 1 ? `Image ${i + 1}: ` : ''}id ${img.id}, ${dims} ${img.mediaType}${anim}, saved at ${img.path}${sheet}`;
+    return `${images.length > 1 ? `Image ${i + 1}: ` : ''}id ${img.id}, ${dims} ${img.mediaType}${anim}, saved at ${img.path}${copy}${sheet}`;
   });
   const spent = value?.cost ? ` (≈ ${fmtMoney(value.cost.amount, value.cost.currency)})` : '';
   const animated = images.length > 0 && images.every((img) => img.animation);
@@ -695,7 +810,12 @@ export function renderResult(_args, value) {
   const unverified = value?.gifUnverified
     ? `\nNote: ${value.model} is not a model known to draw GIF frames (only ${GIF_FAMILIES[0]} models are); the frames may not line up. Tell the user so in one sentence, and suggest a ${GIF_FAMILIES[0]} model if the animation looks wrong.`
     : '';
-  const blocks = [{ type: 'text', text: [head, ...lines].join('\n') + revised + unverified }];
+  const copyFailures = images.filter((img) => img.sessionError);
+  const copyNote =
+    copyFailures.length > 0
+      ? `\nNote: copying to the session folder (${SESSION_IMAGE_DIR}/) failed for ${copyFailures.length === images.length ? (images.length === 1 ? 'this image' : 'these images') : `${copyFailures.length} of ${images.length} images`}; tell the user briefly.`
+      : '';
+  const blocks = [{ type: 'text', text: [head, ...lines].join('\n') + revised + unverified + copyNote }];
   for (const img of images) {
     if (img.image) blocks.push({ type: 'image', attachment: img.image });
   }
@@ -762,6 +882,8 @@ export function buildTool(ctx, runtime, store, keys, priceOf, catalog, library) 
                 width: { type: 'integer', required: true },
                 height: { type: 'integer', required: true },
                 sheetPath: { type: 'string' },
+                sessionPath: { type: 'string' },
+                sessionError: { type: 'string' },
                 animation: {
                   type: 'object',
                   additionalProperties: false,
@@ -774,16 +896,20 @@ export function buildTool(ctx, runtime, store, keys, priceOf, catalog, library) 
         },
       },
       render: renderResult,
-      presentationMeta: (_args, value) => ({
-        ids: (value?.images ?? []).map((img) => img.id),
-        // What the gallery file is, since the attachment may be a still or a sprite sheet.
-        media: (value?.images ?? []).map((img) => ({ mediaType: img.mediaType, width: img.width, height: img.height, ...(img.animation ? { frames: img.animation.frames } : {}) })),
-        prompt: value?.prompt ?? '',
-        model: value?.model ?? '',
-        ...(value?.recipe ? { recipe: { ref: value.recipe.ref, title: value.recipe.titles ?? value.recipe.title } } : {}),
-        ...(value?.gifUnverified ? { gifUnverified: true } : {}),
-        ...(value?.cost ? { cost: value.cost } : {}),
-      }),
+      presentationMeta: (_args, value) => {
+        const sessionCopyErrors = (value?.images ?? []).map((img) => img.sessionError).filter((e) => typeof e === 'string' && e !== '');
+        return {
+          ids: (value?.images ?? []).map((img) => img.id),
+          // What the gallery file is, since the attachment may be a still or a sprite sheet.
+          media: (value?.images ?? []).map((img) => ({ mediaType: img.mediaType, width: img.width, height: img.height, ...(img.animation ? { frames: img.animation.frames } : {}) })),
+          prompt: value?.prompt ?? '',
+          model: value?.model ?? '',
+          ...(value?.recipe ? { recipe: { ref: value.recipe.ref, title: value.recipe.titles ?? value.recipe.title } } : {}),
+          ...(value?.gifUnverified ? { gifUnverified: true } : {}),
+          ...(sessionCopyErrors.length > 0 ? { sessionCopyErrors } : {}),
+          ...(value?.cost ? { cost: value.cost } : {}),
+        };
+      },
     },
     isConcurrencySafe: () => true,
     execute: (args, exec) => generate(ctx, runtime.settings, store, args, exec, keys, priceOf, catalog, library),
@@ -1108,8 +1234,9 @@ export function apply(ctx, config) {
           quality: s.quality,
           pricePerImage: s.pricePerImage,
           currency: s.currency,
+          saveToSession: s.saveToSession,
         },
-        defaults: { provider: base.provider, baseURL: base.baseURL, model: base.model, size: base.size, quality: base.quality },
+        defaults: { provider: base.provider, baseURL: base.baseURL, model: base.model, size: base.size, quality: base.quality, saveToSession: base.saveToSession },
         effective: target
           ? { provider: target.provider, baseURL: target.baseURL, model: target.model, keySource: target.keySource, keyHint: hintOf(target.apiKey) }
           : { provider: '', baseURL: '', model: s.model, keySource: 'none', keyHint: '' },
@@ -1146,6 +1273,8 @@ export function apply(ctx, config) {
               else if (key === 'pricePerImage') {
                 const n = Number(value);
                 if (Number.isFinite(n) && n >= 0) next[key] = n;
+              } else if (key === 'saveToSession') {
+                if (typeof value === 'boolean') next[key] = value;
               } else next[key] = String(value).trim();
             }
             if ('apiKey' in body) await keys.write(body.apiKey === null ? '' : String(body.apiKey));

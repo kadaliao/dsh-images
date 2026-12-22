@@ -820,6 +820,18 @@ window.__ModuleLoader__.load({
     /** The line under a GIF drawn by a model not known to keep to the frame grid. */
     const gifWarning = (t, meta, model) =>
       meta && meta.gifUnverified ? h('div', { 'data-dsh-images-gif-warning': true, style: { fontSize: 11.5, color: WARN, lineHeight: 1.5 } }, t('gifUnverified', { model: model || meta.model || '' })) : null;
+    /** The line under a picture when copying it into the session's `dsh-image/` folder failed. */
+    const sessionCopyWarning = (t, meta) => {
+      const errors = Array.isArray(meta?.sessionCopyErrors) ? meta.sessionCopyErrors.filter((e) => typeof e === 'string' && e !== '') : [];
+      if (errors.length === 0) return null;
+      const total = Array.isArray(meta?.ids) && meta.ids.length > 0 ? meta.ids.length : errors.length;
+      const reason = [...new Set(errors)].join('; ');
+      const text =
+        total > 1 && errors.length < total
+          ? t('sessionCopyPartialFailed', { failed: errors.length, total, reason })
+          : t('sessionCopyFailed', { reason });
+      return h('div', { 'data-dsh-images-session-copy-warning': true, style: { fontSize: 11.5, color: WARN, lineHeight: 1.5 } }, text);
+    };
 
     // --- the tool call in the conversation -----------------------------------------
 
@@ -983,6 +995,7 @@ window.__ModuleLoader__.load({
         promptRow,
         body,
         settled && !block.isError ? gifWarning(t, block.meta) : null,
+        settled && !block.isError ? sessionCopyWarning(t, block.meta) : null,
         box.at >= 0 ? h(Lightbox, { t, items: shown, index: box.at, onClose: box.close, onStep: box.step }) : null,
       );
     }
@@ -1068,6 +1081,7 @@ window.__ModuleLoader__.load({
           ),
         ),
         gifWarning(t, state.meta) ? h('div', { style: { flexBasis: '100%' } }, gifWarning(t, state.meta)) : null,
+        sessionCopyWarning(t, state.meta) ? h('div', { style: { flexBasis: '100%' } }, sessionCopyWarning(t, state.meta)) : null,
         box.at >= 0 ? h(Lightbox, { t, items: shown, index: box.at, onClose: box.close, onStep: box.step }) : null,
       );
     }
@@ -1425,6 +1439,7 @@ window.__ModuleLoader__.load({
         settingsOpen
           ? h(SettingsDrawer, {
               t,
+              sessionDir: sessions?.currentDir?.() || '',
               onClose: () => setSettingsOpen(false),
               onSaved: (body) => {
                 setSettingsOpen(false);
@@ -1844,7 +1859,60 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function SettingsDrawer({ t, onClose, onSaved }) {
+    function Toggle({ checked, onChange, labelId, ...rest }) {
+      const on = checked === true;
+      return h(
+        'button',
+        {
+          ...rest,
+          type: 'button',
+          role: 'switch',
+          'aria-checked': on,
+          'aria-labelledby': labelId,
+          onClick: (e) => {
+            e?.stopPropagation?.();
+            onChange(!on);
+          },
+          style: {
+            position: 'relative',
+            flex: 'none',
+            width: 34,
+            height: 20,
+            padding: 0,
+            border: 'none',
+            borderRadius: 999,
+            cursor: 'pointer',
+            background: on ? C.label : C.border,
+            transition: 'background .15s',
+          },
+        },
+        h('span', {
+          'aria-hidden': true,
+          style: {
+            position: 'absolute',
+            top: 2,
+            left: 2,
+            width: 16,
+            height: 16,
+            borderRadius: '50%',
+            background: on ? 'var(--dsw-alias-label-primary-foreground, #fff)' : '#fff',
+            boxShadow: '0 1px 2px rgba(0,0,0,.25)',
+            transform: on ? 'translateX(14px)' : 'none',
+            transition: 'transform .15s',
+          },
+        }),
+      );
+    }
+
+    /** `<dir>/dsh-image/` formatted with the path's own separator, or '' when `dir` is blank. */
+    function sessionCopyDir(dir) {
+      const trimmed = String(dir ?? '').trim();
+      if (trimmed === '') return '';
+      const sep = trimmed.includes('\\') && !trimmed.includes('/') ? '\\' : '/';
+      return `${trimmed.replace(/[\\/]+$/, '')}${sep}dsh-image${sep}`;
+    }
+
+    function SettingsDrawer({ t, sessionDir = '', onClose, onSaved }) {
       const [info, setInfo] = useState(null);
       const [draft, setDraft] = useState(null);
       const [apiKey, setApiKey] = useState('');
@@ -1951,6 +2019,8 @@ window.__ModuleLoader__.load({
       const save = () => {
         setSaving(true);
         const body = { ...draft };
+        // Leave an untouched boolean out so saving other fields does not pin an override over cordis.patch.yml.
+        if (draft.saveToSession === info.values.saveToSession) delete body.saveToSession;
         if (clearKey) body.apiKey = null;
         else if (apiKey.trim() !== '') body.apiKey = apiKey.trim();
         postJson(SETTINGS_ROUTE, body)
@@ -2005,6 +2075,7 @@ window.__ModuleLoader__.load({
 
       const stats = info.stats ?? { total: 0, totals: {}, byModel: {} };
       const modelRows = Object.entries(stats.byModel ?? {}).sort((a, b) => b[1].count - a[1].count);
+      const sessionTarget = sessionCopyDir(sessionDir);
 
       return h(
         DrawerFrame,
@@ -2075,6 +2146,31 @@ window.__ModuleLoader__.load({
           { style: { display: 'flex', gap: 18, flexWrap: 'wrap' } },
           h('div', { style: field }, h('span', { style: labelStyle }, t('size')), h(Segmented, { value: draft.size || 'auto', options: [...SIZES.map((v) => ({ value: v, label: v.replace('x', '×') })), { value: 'auto', label: t('auto') }], onChange: (v) => set({ size: v }) })),
           h('div', { style: field }, h('span', { style: labelStyle }, t('quality')), h(Segmented, { value: draft.quality || '', options: [{ value: '', label: t('default') }, ...QUALITIES.map((v) => ({ value: v, label: v }))], onChange: (v) => set({ quality: v }) })),
+        ),
+
+        sectionTitle(t('secSaving')),
+        h(
+          'div',
+          { style: field },
+          h(
+            'div',
+            {
+              onClick: () => set({ saveToSession: !(draft.saveToSession === true) }),
+              style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, cursor: 'pointer' },
+            },
+            h('span', { id: 'dsh-images-save-to-session-label', style: { fontSize: 13, color: C.primary, fontWeight: 500 } }, t('saveToSession')),
+            h(Toggle, {
+              checked: draft.saveToSession === true,
+              labelId: 'dsh-images-save-to-session-label',
+              'data-dsh-images-field': 'saveToSession',
+              onChange: (v) => set({ saveToSession: v }),
+            }),
+          ),
+          h(
+            'span',
+            { 'data-dsh-images-save-to-session-hint': true, style: { ...hintStyle, overflowWrap: 'anywhere' } },
+            sessionTarget ? t('saveToSessionHintAt', { path: sessionTarget }) : t('saveToSessionHint'),
+          ),
         ),
 
         sectionTitle(t('secBilling')),
@@ -3651,6 +3747,7 @@ window.__ModuleLoader__.load({
         saved: 'Settings saved. The next picture uses them.',
         secProvider: 'Connection',
         secModel: 'Model',
+        secSaving: 'Saving',
         secBilling: 'Billing',
         provider: 'Provider',
         providerSession: 'The session\'s provider ({name})',
@@ -3695,6 +3792,9 @@ window.__ModuleLoader__.load({
         quality: 'Quality',
         auto: 'auto',
         default: 'default',
+        saveToSession: 'Save generated images to the session folder',
+        saveToSessionHint: 'Saved to <session working directory>/dsh-image/ (applies to every conversation; removing from the gallery keeps this copy).',
+        saveToSessionHintAt: 'Current session: {path} (each conversation saves under its own working directory\'s dsh-image/; removing from the gallery keeps this copy).',
         pricePerImage: 'Price per image',
         currency: 'Currency',
         pricePerImageHint: 'Only used when the provider reports no usage and no price list knows the model (the built-in one was checked {date}).',
@@ -3729,6 +3829,8 @@ window.__ModuleLoader__.load({
         fromInputs: 'from {n} input image(s)',
         gifUnverified: '{model} is not known to support GIF frames; the animation may not line up. gpt-image models are known to work.',
         gifModelHint: 'This model may not support GIF generation; gpt-image models are known to work.',
+        sessionCopyFailed: 'Could not copy the image to the session folder (dsh-image/): {reason}',
+        sessionCopyPartialFailed: 'Could not copy {failed} of {total} images to the session folder (dsh-image/): {reason}',
         zoomIn: 'Zoom in (+, wheel)',
         zoomOut: 'Zoom out (−, wheel)',
         zoomReset: 'Fit to screen (0)',
@@ -3917,6 +4019,7 @@ window.__ModuleLoader__.load({
         saved: '已保存，下一张图开始生效。',
         secProvider: '连接',
         secModel: '模型',
+        secSaving: '保存',
         secBilling: '计费',
         provider: '供应商',
         providerSession: '跟随会话（{name}）',
@@ -3961,6 +4064,9 @@ window.__ModuleLoader__.load({
         quality: '质量',
         auto: '自动',
         default: '默认',
+        saveToSession: '生成图片保存到会话文件夹下',
+        saveToSessionHint: '保存位置：<会话工作目录>/dsh-image/（全局开关，对所有会话生效；从图库移除不会删除副本）。',
+        saveToSessionHintAt: '当前会话保存位置：{path}（每个会话保存到各自工作目录下的 dsh-image/；从图库移除不会删除副本）。',
         pricePerImage: '每张单价',
         currency: '币种',
         pricePerImageHint: '只在供应商不返回用量、且所有价目表都查不到这个模型时使用（内置价目表 {date} 核对）。',
@@ -3995,6 +4101,8 @@ window.__ModuleLoader__.load({
         fromInputs: '基于 {n} 张参考图',
         gifUnverified: '{model} 不一定支持 GIF 素材生成，动图的帧可能对不齐。已知 GPT 系列生图模型（gpt-image-*）可以。',
         gifModelHint: '该模型不一定支持 GIF 素材生成；已知 GPT 系列生图模型（gpt-image-*）可以。',
+        sessionCopyFailed: '未能将图片复制到会话文件夹（dsh-image/）：{reason}',
+        sessionCopyPartialFailed: '有 {failed}/{total} 张图片未能复制到会话文件夹（dsh-image/）：{reason}',
         zoomIn: '放大（+ 或滚轮）',
         zoomOut: '缩小（− 或滚轮）',
         zoomReset: '适应屏幕（0）',
@@ -4203,6 +4311,30 @@ window.__ModuleLoader__.load({
       }
       const listed = (Array.isArray(sessions.ids) && sessions.ids.includes(id)) || byId[id] !== undefined;
       return { state: listed ? 'available' : 'gone' };
+    }
+
+    /**
+     * The current conversation's working directory when one is unambiguously open
+     * in the main view, else ''. Never guesses from another session.
+     */
+    function currentSessionDir(svc, snap) {
+      if (!snap || snap.phase === 'pending' || !snap.byId || typeof snap.byId !== 'object') return '';
+      const active = Object.values(snap.byId).filter((s) => (s?.retainedBy?.mainView ?? 0) > 0);
+      if (active.length !== 1) return '';
+      const id = active[0]?.id;
+      if (!id) return '';
+      const valid = (v) => (typeof v === 'string' && /^(?:\/|[a-zA-Z]:[\\/]|\\\\)/.test(v.trim()) ? v.trim() : '');
+      try {
+        const live = valid(svc?.binding?.(id)?.session?.projections?.faceOf?.('workingDirectory')?.getSnapshot?.());
+        if (live !== '') return live;
+      } catch {
+        // Fall through to the list snapshot.
+      }
+      return (
+        valid(snap.projectionsBySession?.[id]?.values?.workingDirectory) ||
+        valid(snap.byId[id]?.projectionValues?.workingDirectory) ||
+        valid(snap.byId[id]?.cwd)
+      );
     }
 
     /** Show the Images panel in the main column; false where there is none. */
@@ -5113,6 +5245,7 @@ window.__ModuleLoader__.load({
             const title = snapshot('sessions')?.byId?.[id]?.displayTitle;
             return typeof title === 'string' && title !== id ? title : undefined;
           },
+          currentDir: () => currentSessionDir(service('sessions'), snapshot('sessions')),
           /** False when the Harness refused it (a session it does not know). */
           open: (id) => {
             try {

@@ -1736,3 +1736,180 @@ test('a category a source declared takes that source\'s name, tint and place in 
     delete globalThis.localStorage;
   }
 });
+
+test('the settings drawer offers saveToSession, shows the session path when known, and only sends it when toggled', async () => {
+  const openDrawer = async ({ services = {}, initialSaveToSession = false } = {}) => {
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext({ services });
+    exports.apply(ctx);
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    const posts = [];
+    const info = {
+      values: { provider: '', baseURL: '', model: 'gpt-image-1', size: '1024x1024', quality: '', pricePerImage: 0, currency: 'USD', saveToSession: initialSaveToSession },
+      defaults: { provider: '', baseURL: '', model: 'gpt-image-1', size: '1024x1024', quality: '', saveToSession: false },
+      effective: { provider: 'magpie', baseURL: 'http://127.0.0.1:3425/v1', model: 'gpt-image-1', keySource: 'provider', keyHint: '····test' },
+      problem: '',
+      storedKey: null,
+      providers: [],
+      sessionProvider: 'magpie',
+      priceListDate: '2026-11-09',
+      stats: { total: 0, totals: {}, byModel: {} },
+    };
+    globalThis.fetch = async (url, init) => {
+      const path = String(url);
+      if (init?.method === 'POST') {
+        posts.push({ path, body: JSON.parse(init.body) });
+        return { ok: true, json: async () => ({ ok: true, ...info }) };
+      }
+      if (path === '/__dsh_images/settings') return { ok: true, json: async () => info };
+      if (path.startsWith('/__dsh_images/state')) return { ok: true, json: async () => ({ total: 0, totals: {} }) };
+      return { ok: true, json: async () => ({ items: [], hasMore: false, total: 0 }) };
+    };
+    hooks.reset();
+    panel({});
+    await flush();
+    hooks.rewind();
+    let tree = panel({});
+    findAll(tree, (n) => n.props['data-dsh-images-settings-button'])[0].props.onClick();
+    hooks.rewind();
+    panel({});
+    await flush();
+    await flush();
+    const render = () => {
+      hooks.rewind();
+      const t = panel({});
+      return findAll(t, (n) => n.props['data-dsh-images-drawer'])[0];
+    };
+    return { render, posts, seen, hooks };
+  };
+
+  // 1. Without an active session, falls back to the generic path rule and omits saveToSession when untouched.
+  let d = await openDrawer();
+  let drawer = d.render();
+  let toggle = findAll(drawer, (n) => n.props['data-dsh-images-field'] === 'saveToSession')[0];
+  let hint = collect(findAll(drawer, (n) => n.props['data-dsh-images-save-to-session-hint'])[0]).join('');
+  assert.equal(toggle.props.role, 'switch');
+  assert.equal(toggle.props['aria-checked'], false);
+  assert.match(collect(drawer).join(' '), /Save generated images to the session folder/);
+  assert.match(hint, /<session working directory>\/dsh-image\//);
+  // Verify zh dictionary labels too.
+  assert.equal(d.seen.locale.dict.zh.saveToSession, '生成图片保存到会话文件夹下');
+  assert.match(d.seen.locale.dict.zh.saveToSessionHint, /<会话工作目录>\/dsh-image\//);
+  findAll(drawer, (n) => n.props['data-dsh-images-save'])[0].props.onClick();
+  await flush();
+  assert.equal('saveToSession' in d.posts[0].body, false, 'untouched boolean is not pinned over cordis.patch.yml');
+  d.hooks.runCleanups();
+
+  // 2. Ambiguous (two mainView sessions) or pending snapshot never guesses another session's folder.
+  d = await openDrawer({
+    services: {
+      sessions: {
+        list: {
+          getSnapshot: () => ({
+            phase: 'ready',
+            byId: {
+              s1: { id: 's1', cwd: '/work/one', retainedBy: { mainView: 1 } },
+              s2: { id: 's2', cwd: '/work/two', retainedBy: { mainView: 1 } },
+            },
+          }),
+        },
+      },
+    },
+  });
+  hint = collect(findAll(d.render(), (n) => n.props['data-dsh-images-save-to-session-hint'])[0]).join('');
+  assert.match(hint, /<session working directory>\/dsh-image\//);
+  assert.doesNotMatch(hint, /\/work\/one|\/work\/two/);
+  d.hooks.runCleanups();
+
+  // 3. Single active mainView session shows its actual dsh-image/ path (preferring live workingDirectory projection).
+  d = await openDrawer({
+    services: {
+      sessions: {
+        binding: (id) => (id === 's1' ? { session: { projections: { faceOf: (k) => (k === 'workingDirectory' ? { getSnapshot: () => '/work/live-proj/' } : undefined) } } } : undefined),
+        list: {
+          getSnapshot: () => ({
+            phase: 'ready',
+            byId: {
+              s1: { id: 's1', cwd: '/work/old-proj', retainedBy: { mainView: 1 } },
+              s2: { id: 's2', cwd: '/work/other', retainedBy: { recentViews: 1 } },
+            },
+          }),
+        },
+      },
+    },
+  });
+  drawer = d.render();
+  hint = collect(findAll(drawer, (n) => n.props['data-dsh-images-save-to-session-hint'])[0]).join('');
+  assert.match(hint, /Current session: \/work\/live-proj\/dsh-image\//);
+  // Toggling ON sends saveToSession: true.
+  findAll(drawer, (n) => n.props['data-dsh-images-field'] === 'saveToSession')[0].props.onClick();
+  drawer = d.render();
+  assert.equal(findAll(drawer, (n) => n.props['data-dsh-images-field'] === 'saveToSession')[0].props['aria-checked'], true);
+  findAll(drawer, (n) => n.props['data-dsh-images-save'])[0].props.onClick();
+  await flush();
+  assert.equal(d.posts[0].body.saveToSession, true);
+  d.hooks.runCleanups();
+
+  // 4. Starting on (e.g. from cordis.patch.yml) and toggling OFF sends explicit saveToSession: false.
+  d = await openDrawer({ initialSaveToSession: true });
+  drawer = d.render();
+  toggle = findAll(drawer, (n) => n.props['data-dsh-images-field'] === 'saveToSession')[0];
+  assert.equal(toggle.props['aria-checked'], true);
+  toggle.props.onClick();
+  drawer = d.render();
+  assert.equal(findAll(drawer, (n) => n.props['data-dsh-images-field'] === 'saveToSession')[0].props['aria-checked'], false);
+  findAll(drawer, (n) => n.props['data-dsh-images-save'])[0].props.onClick();
+  await flush();
+  assert.equal(d.posts[0].body.saveToSession, false);
+  d.hooks.runCleanups();
+});
+
+test('a session-folder copy failure shows under the picture in both the tool card and the result row', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const view = seen.slots.find((s) => s.options.name === 'tool.call.toolview').component;
+  const row = seen.slots.find((s) => s.options.name === 'conversation.chat.node').component;
+
+  // No warning when there are no copy errors.
+  hooks.reset();
+  let tree = view({
+    phase: 'result',
+    block: { kind: 'tool-result', callId: 'c1', call: { argsRaw: '{"prompt":"p"}' }, content: [], isError: false, meta: { ids: ['a1'], prompt: 'p', model: 'gpt-image-1' } },
+  });
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-images-session-copy-warning']).length, 0);
+
+  // Full failure shows in the tool card.
+  hooks.reset();
+  tree = view({
+    phase: 'result',
+    block: {
+      kind: 'tool-result',
+      callId: 'c2',
+      call: { argsRaw: '{"prompt":"p"}' },
+      content: [],
+      isError: false,
+      meta: { ids: ['a2'], prompt: 'p', model: 'gpt-image-1', sessionCopyErrors: ['the session has no working directory'] },
+    },
+  });
+  const cardWarn = findAll(tree, (n) => n.props['data-dsh-images-session-copy-warning'])[0];
+  assert.ok(cardWarn);
+  assert.match(collect(cardWarn).join(''), /Could not copy the image to the session folder \(dsh-image\/\): the session has no working directory/);
+
+  // Partial failure (1 of 2) shows in the turn-level result row outside the fold.
+  hooks.reset();
+  const rowTree = row({
+    node: {
+      data: {
+        callId: 'c3',
+        content: [],
+        isError: false,
+        meta: { ids: ['b1', 'b2'], prompt: 'two', model: 'gpt-image-1', sessionCopyErrors: ['file already exists: /work/dsh-image/b2.png'] },
+      },
+    },
+    sessionId: 's1',
+  });
+  const rowWarn = findAll(rowTree, (n) => n.props['data-dsh-images-session-copy-warning'])[0];
+  assert.ok(rowWarn);
+  assert.match(collect(rowWarn).join(''), /Could not copy 1 of 2 images to the session folder \(dsh-image\/\): file already exists/);
+});
