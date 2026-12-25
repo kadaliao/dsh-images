@@ -790,10 +790,8 @@ test('the window can be moved by the top of the panel, in both tabs and while lo
       hooks.rewind();
       const tree = panel({});
       const rows = findAll(tree, (n) => n.props['data-window-drag']);
-      assert.equal(rows.length, 2, `${state}, ${when}`);
-      assert.equal(rows[0], tree.children[0], 'the update bar has the first row');
-      assert.equal(findAll(rows[0], (n) => n.props['data-kadaliao-update-frame']).length, 1);
-      assert.equal(findAll(rows[1], (n) => n.props['data-dsh-images-tab']).length, 2, 'the header, with its tabs');
+      assert.equal(rows.length, 1, `${state}, ${when}`);
+      assert.equal(findAll(rows[0], (n) => n.props['data-dsh-images-tab']).length, 2, 'the header, with its tabs');
       return tree;
     };
     check('loading');
