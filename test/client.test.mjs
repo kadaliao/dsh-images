@@ -775,6 +775,36 @@ test('an empty gallery says how it fills; an unreachable host says so', async ()
   assert.match(collect(panel({})).join(' '), /not reachable/);
 });
 
+test('the window can be moved by the top of the panel, in both tabs and while loading, empty or unreachable', async () => {
+  // Harness on macOS drags the window by the rows marked `data-window-drag`, and by nothing else.
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const item = { id: 'a', url: '/__dsh_images/file/a', mediaType: 'image/png', width: 1024, height: 1024, prompt: 'first', model: 'gpt-image-1', createdAt: Date.now() };
+  const answers = { pictures: { items: [item], hasMore: false, total: 1 }, empty: { items: [], hasMore: false, total: 0 }, unreachable: null };
+  for (const [state, body] of Object.entries(answers)) {
+    globalThis.fetch = async () => ({ ok: body !== null, json: async () => body });
+    hooks.reset();
+    const check = (when) => {
+      hooks.rewind();
+      const tree = panel({});
+      const rows = findAll(tree, (n) => n.props['data-window-drag']);
+      assert.equal(rows.length, 2, `${state}, ${when}`);
+      assert.equal(rows[0], tree.children[0], 'the update bar has the first row');
+      assert.equal(findAll(rows[0], (n) => n.props['data-kadaliao-update-frame']).length, 1);
+      assert.equal(findAll(rows[1], (n) => n.props['data-dsh-images-tab']).length, 2, 'the header, with its tabs');
+      return tree;
+    };
+    check('loading');
+    await flush();
+    const tree = check('loaded');
+    findAll(tree, (n) => n.props['data-dsh-images-tab'] === 'recipes')[0].props.onClick();
+    check('recipes');
+    hooks.runCleanups();
+  }
+});
+
 test('a generate_image result gets its own row at turn level, outside the process fold', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();
