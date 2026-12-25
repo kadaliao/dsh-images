@@ -1088,6 +1088,19 @@ window.__ModuleLoader__.load({
 
     // --- the gallery panel -----------------------------------------------------------
 
+    /**
+     * The panel with the update bar in a row of its own above it. Harness on macOS has no title bar: the window moves
+     * by the rows marked `data-window-drag`, less the buttons, links and fields in them, and the bar is the top row
+     * while it shows. The mark does nothing in a browser or on Windows.
+     */
+    const underBar = (Bar, Panel) => (props) =>
+      h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', height: '100%', width: '100%', minHeight: 0, minWidth: 0 } },
+        h('div', { 'data-window-drag': true, style: { flex: 'none' } }, h(Bar)),
+        h('div', { style: { flex: '1 1 0%', minHeight: 0, minWidth: 0, position: 'relative' } }, h(Panel, props)),
+      );
+
     function ImagesPanel(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackT;
       const [items, setItems] = useState(null);
@@ -1324,6 +1337,7 @@ window.__ModuleLoader__.load({
       const header = h(
         'div',
         {
+          'data-window-drag': true,
           style: {
             position: 'sticky',
             top: 0,
@@ -5311,7 +5325,7 @@ window.__ModuleLoader__.load({
             }
           },
         };
-        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, updates.opens(withT(ImagesPanel, { sessions, drafts }))));
+        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, underBar(updates.opens(() => null), withT(ImagesPanel, { sessions, drafts }))));
         // The image model beside the conversation model's picker, in every composer.
         ctx.slots.inject('conversation.input.right', () =>
           ctx.slots.register({ name: 'conversation.input.right', id: 'images-model', order: 100, label: () => tr('seatLabel') }, withT(ImageModelSeat, { openPanel: () => openPanel(ctx) })),
