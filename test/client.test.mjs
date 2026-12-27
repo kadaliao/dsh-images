@@ -1892,6 +1892,122 @@ test('the settings drawer offers saveToSession, shows the session path when know
   d.hooks.runCleanups();
 });
 
+test('the settings drawer saves only what was changed, and gives an overridden field back to the row', async () => {
+  const openDrawer = async ({ values = {}, overrides = [] } = {}) => {
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext();
+    exports.apply(ctx);
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    const posts = [];
+    const row = { provider: 'magpie', baseURL: '', model: 'gpt-image-1', size: '1024x1024', quality: '', pricePerImage: 0.3, currency: 'USD', saveToSession: false };
+    const info = {
+      values: { ...row, ...values },
+      defaults: row,
+      overrides,
+      effective: { provider: 'magpie', baseURL: 'http://127.0.0.1:3425/v1', model: 'gpt-image-1', keySource: 'provider', keyHint: '····test' },
+      problem: '',
+      storedKey: null,
+      providers: [{ id: 'magpie', name: 'Magpie', baseURL: 'http://127.0.0.1:3425/v1', hasKey: true }],
+      sessionProvider: 'magpie',
+      priceListDate: '2026-11-09',
+      stats: { total: 0, totals: {}, byModel: {} },
+    };
+    globalThis.fetch = async (url, init) => {
+      const path = String(url);
+      if (init?.method === 'POST') {
+        posts.push({ path, body: JSON.parse(init.body) });
+        return { ok: true, json: async () => ({ ok: true, ...info }) };
+      }
+      if (path === '/__dsh_images/settings') return { ok: true, json: async () => info };
+      if (path.startsWith('/__dsh_images/state')) return { ok: true, json: async () => ({ total: 0, totals: {} }) };
+      return { ok: true, json: async () => ({ items: [], hasMore: false, total: 0 }) };
+    };
+    hooks.reset();
+    panel({});
+    await flush();
+    const render = () => {
+      hooks.rewind();
+      return panel({});
+    };
+    findAll(render(), (n) => n.props['data-dsh-images-settings-button'])[0].props.onClick();
+    render();
+    await flush();
+    await flush();
+    const all = (name) => findAll(render(), (n) => n.props[name] !== undefined);
+    return {
+      input: (key) => all('data-dsh-images-field').find((n) => n.props['data-dsh-images-field'] === key),
+      radio: (label) => findAll(render(), (n) => n.props.role === 'radio' && collect(n).join('') === label)[0],
+      resets: () => all('data-dsh-images-reset').map((n) => n.props['data-dsh-images-reset']),
+      reset: (key, event) => all('data-dsh-images-reset').find((n) => n.props['data-dsh-images-reset'] === key).props.onClick(event),
+      labels: () => findAll(render(), (n) => n.type === 'label' && findAll(n, (m) => m.props['data-dsh-images-reset'] !== undefined).length > 0),
+      save: async () => {
+        all('data-dsh-images-save')[0].props.onClick();
+        await flush();
+        hooks.runCleanups();
+        return posts.find((p) => p.path === '/__dsh_images/settings').body;
+      },
+    };
+  };
+  const type = (node, value) => node.props.onChange({ target: { value } });
+
+  // One change sends one field; the values that come from the row stay the row's.
+  let d = await openDrawer();
+  assert.deepEqual(d.resets(), [], 'nothing overrides the row, so nothing to give back');
+  type(d.input('currency'), 'CNY');
+  assert.deepEqual(await d.save(), { currency: 'CNY' });
+
+  // No change, or one taken back, sends nothing.
+  d = await openDrawer();
+  assert.deepEqual(await d.save(), {});
+  d = await openDrawer();
+  type(d.input('model'), 'gpt-image-2');
+  type(d.input('model'), 'gpt-image-1');
+  assert.deepEqual(await d.save(), {});
+
+  // A cleared field goes out empty, which drops its override.
+  d = await openDrawer({ values: { model: 'gpt-image-2', pricePerImage: 0.5 }, overrides: ['model', 'pricePerImage'] });
+  type(d.input('model'), '');
+  type(d.input('pricePerImage'), '');
+  assert.deepEqual(await d.save(), { model: '', pricePerImage: '' });
+
+  // Only an overridden field can be reset: it shows the row's value and goes out as null, also when
+  // the two are the same (an earlier version saved every field) or the override is a price of 0.
+  d = await openDrawer({ values: { size: '1536x1024', pricePerImage: 0 }, overrides: ['size', 'currency', 'pricePerImage'] });
+  assert.deepEqual(d.resets(), ['size', 'pricePerImage', 'currency']);
+  d.reset('size');
+  d.reset('currency');
+  d.reset('pricePerImage');
+  assert.deepEqual(d.resets(), []);
+  assert.equal(d.radio('1024×1024').props['aria-checked'], true);
+  assert.equal(d.input('pricePerImage').props.value, 0.3);
+  // Choosing what is already chosen is no change; choosing something else takes the reset back.
+  d.radio('1024×1024').props.onClick();
+  type(d.input('currency'), 'EUR');
+  assert.deepEqual(d.resets(), ['currency']);
+  assert.deepEqual(await d.save(), { size: null, pricePerImage: null, currency: 'EUR' });
+
+  // The base URL goes with the provider, as it does when another provider is picked.
+  d = await openDrawer({ values: { provider: 'custom', baseURL: 'https://mine.example/v1' }, overrides: ['provider', 'baseURL'] });
+  d.reset('provider');
+  assert.equal(d.input('provider').props.value, 'magpie');
+  assert.equal(d.input('baseURL').props.value, '');
+  assert.deepEqual(await d.save(), { provider: null, baseURL: null });
+
+  // The switch's row toggles on a click, so the reset inside it keeps its own to itself.
+  d = await openDrawer({ values: { saveToSession: true }, overrides: ['saveToSession'] });
+  let stopped = false;
+  d.reset('saveToSession', { stopPropagation: () => (stopped = true) });
+  assert.equal(stopped, true);
+  assert.equal(d.input('saveToSession').props['aria-checked'], false);
+  assert.deepEqual(await d.save(), { saveToSession: null });
+
+  // A label names its field, not the reset that comes before it: clicking the text must not reset.
+  d = await openDrawer({ overrides: ['provider', 'baseURL', 'pricePerImage', 'currency'] });
+  const named = d.labels().map((label) => findAll(label, (n) => n.props['data-dsh-images-field'] && n.props.id === label.props.htmlFor)[0]?.props['data-dsh-images-field']);
+  assert.deepEqual(named, ['provider', 'baseURL', 'pricePerImage', 'currency']);
+  await d.save();
+});
+
 test('a session-folder copy failure shows under the picture in both the tool card and the result row', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();

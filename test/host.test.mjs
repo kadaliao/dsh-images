@@ -544,6 +544,34 @@ test('the settings panel reads and writes the values in force, and the key never
   assert.equal((await again.request('/__dsh_images/settings')).values.baseURL, 'https://api.openai.com');
 });
 
+test('a saved field overrides the row alone: the others follow the row, and null gives it back', async () => {
+  const h = harness({ config: { model: 'gpt-image-1', pricePerImage: 0.3 } });
+  const file = join(h.home, 'cache', 'images', 'settings.json');
+  let s = await h.request('/__dsh_images/settings');
+  assert.deepEqual(s.overrides, []);
+  assert.deepEqual(s.defaults, s.values, 'nothing saved: every value is the row\'s');
+  s = await h.request('/__dsh_images/settings', { method: 'POST', body: { currency: 'CNY' } });
+  assert.deepEqual(s.overrides, ['currency']);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { currency: 'CNY' });
+  h.unload();
+
+  // The row changes later: what was not saved in the panel follows it.
+  const config = { model: 'gpt-image-2', size: '1536x1024', pricePerImage: 0.5, currency: 'EUR' };
+  const again = harness({ home: h.home, config });
+  s = await again.request('/__dsh_images/settings');
+  assert.deepEqual([s.values.model, s.values.size, s.values.pricePerImage, s.values.currency], ['gpt-image-2', '1536x1024', 0.5, 'CNY']);
+  assert.deepEqual([s.defaults.pricePerImage, s.defaults.currency], [0.5, 'EUR']);
+
+  // A price of 0 is an override like any other; null drops each one.
+  s = await again.request('/__dsh_images/settings', { method: 'POST', body: { size: '1024x1024', pricePerImage: 0 } });
+  assert.deepEqual(s.overrides, ['size', 'pricePerImage', 'currency']);
+  assert.equal(s.values.pricePerImage, 0);
+  s = await again.request('/__dsh_images/settings', { method: 'POST', body: { size: null, pricePerImage: null, currency: null } });
+  assert.deepEqual(s.overrides, []);
+  assert.deepEqual([s.values.size, s.values.pricePerImage, s.values.currency], ['1536x1024', 0.5, 'EUR']);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {});
+});
+
 test('the composer switches the image model through the settings route, and the state lists what drew here', async () => {
   const h = harness({ config: { model: 'gpt-image-1' } });
   await h.run({ prompt: 'first' });
