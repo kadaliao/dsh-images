@@ -2057,3 +2057,47 @@ test('a session-folder copy failure shows under the picture in both the tool car
   assert.ok(rowWarn);
   assert.match(collect(rowWarn).join(''), /Could not copy 1 of 2 images to the session folder \(dsh-image\/\): file already exists/);
 });
+
+test('pictures that could not be saved, and GIFs kept as their sheet, are named under the rest in the card and the row', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const view = seen.slots.find((s) => s.options.name === 'tool.call.toolview').component;
+  const row = seen.slots.find((s) => s.options.name === 'conversation.chat.node').component;
+  const { zh } = seen.locale.dict;
+  const inChinese = (key, params) => zh[key].replace(/\{(\w+)\}/g, (_, name) => String(params?.[name] ?? ''));
+  const draw = (meta, t) => {
+    const data = { kind: 'tool-result', callId: 'f1', call: { argsRaw: '{"prompt":"p"}' }, content: [], isError: false, meta: { prompt: 'p', model: 'gpt-image-1', ...meta } };
+    hooks.reset();
+    const card = view({ phase: 'result', block: data, t });
+    hooks.reset();
+    return [card, row({ node: { data }, sessionId: 's1', t })];
+  };
+  const warnings = (tree, name) => findAll(tree, (n) => n.props[`data-dsh-images-${name}-warning`]).map((n) => collect(n).join(''));
+
+  for (const tree of draw({ ids: ['a'] })) {
+    assert.deepEqual([warnings(tree, 'failures'), warnings(tree, 'gif-failed')], [[], []]);
+  }
+
+  // Two were drawn and charged for, one arrived: it costs half of the call, not all of it.
+  const partial = { ids: ['a'], media: [{ mediaType: 'image/png', width: 2, height: 3 }], failures: [{ index: 2, error: 'could not download the image (404)' }], cost: { amount: 0.334, currency: 'USD', source: 'list' } };
+  const [card, line] = draw(partial);
+  for (const tree of [card, line]) {
+    assert.deepEqual(warnings(tree, 'failures'), ['1 of 2 images could not be saved: could not download the image (404). The provider may have charged for it all the same.']);
+  }
+  assert.match(collect(card).join(' '), /gpt-image-1 · ≈ \$0\.334/);
+  assert.match(collect(line).join(' '), /gpt-image-1 · 2×3 · ≈ \$0\.167/);
+  for (const tree of draw(partial, inChinese)) {
+    assert.deepEqual(warnings(tree, 'failures'), ['有 1/2 张图片未能保存：could not download the image (404)。供应商可能仍会收费。']);
+  }
+
+  for (const tree of draw({ ids: ['a'], gifErrors: ['interlaced PNG is not supported'] })) {
+    assert.deepEqual(warnings(tree, 'gif-failed'), ['Could not make the GIF, so its sprite sheet was kept as a still picture: interlaced PNG is not supported']);
+  }
+  for (const tree of draw({ ids: ['a', 'b'], gifErrors: ['not a PNG'] })) {
+    assert.deepEqual(warnings(tree, 'gif-failed'), ['Could not make 1 of 2 GIFs, so the sprite sheet was kept as a still picture: not a PNG']);
+  }
+  for (const tree of draw({ ids: ['a'], gifErrors: ['not a PNG'] }, inChinese)) {
+    assert.deepEqual(warnings(tree, 'gif-failed'), ['未能合成 GIF，已把精灵图作为静态图保留：not a PNG']);
+  }
+});

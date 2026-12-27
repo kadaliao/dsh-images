@@ -69,6 +69,12 @@ provider draws, a shimmering placeholder sits in the turn's process fold with th
 When the picture arrives it is shown as a row of the conversation, above the model's reply, so it
 stays visible after the fold closes. Several images (`n` up to 4) sit side by side.
 
+The images of one call are saved one by one. When one cannot be downloaded or saved, the others are
+still shown and kept in the gallery, and a line under them says how many are missing and why. The
+tool result tells the model which ones failed and why, that the provider may already have charged for
+all of them, not to draw the whole set again, and to ask you before drawing a replacement. The call
+fails only when none could be saved, and then also says it may have been charged.
+
 Hover an image for its controls: **download** and a **⋯ menu** (download, copy the image, copy the prompt); a right-click on the image offers the same. Click
 it to enlarge. In the viewer, the mouse wheel (or a trackpad pinch) zooms around the pointer, from 50% to 1000%; the `−` / `+` buttons in the top bar zoom in steps, and clicking the percentage between them fits the picture back to the screen. Drag a zoomed picture to pan, double-click to toggle 2×. The prompt sits in a panel on the right with a **Copy** button; fold it away and it stays folded. A right-click on the picture copies it to the clipboard, downloads it or copies the prompt. Keys: `+` `-` zoom, `0` fits, `I` shows or hides the prompt, `←` `→` step between the images of that call, `Esc` closes.
 
@@ -110,6 +116,13 @@ download saves. The Harness keeps attachments single-frame, so the model is give
 as its picture instead; the sheet is also kept beside the GIF (`<id>-sheet.png`) and removed with it.
 Motion is as smooth as the model keeps the frames consistent: simple, repeating motion (running,
 waving, bouncing, spinning) works best.
+
+When the sheet was drawn but no GIF can be made from it (the provider returned an interlaced PNG, say,
+or another format while the Harness has no `sharp`), the sheet stays in the conversation and the
+gallery as a still picture: it can be downloaded, removed, or used as an input image like any other. A
+line under it says why, and the tool result gives the model the reason and the picture's id, and tells
+it to ask you before drawing again. It is not copied to the session folder and does not become a
+recipe's cover. A reply that is not an image at all is not kept, and counts as a failed picture.
 
 OpenAI's **gpt-image** models (`gpt-image-1.5`, `gpt-image-2`, `gpt-image-2.5-*`, `gpt-image-2.6-*`, …,
 with or without a gateway prefix) are known to draw a sheet that lines up. With any other model the GIF is still made, but the result and the
@@ -354,6 +367,10 @@ refreshes it once a week. A model id is looked up without its routing prefix
 (`sub2api/gpt-image-2.6-sunburst` → `gpt-image-2.6-sunburst`), with the vendor's own price
 preferred over a reseller's. Nothing about you or your prompts is sent; set `priceCatalog: false`
 to skip it.
+
+When some pictures of a call could not be saved, the call's cost still counts every picture the
+provider returned, and the line under each picture shows one picture's share. The gallery adds up only
+the pictures it has.
 
 A model none of these cover shows no cost. Estimates are in the vendor's list currency; a gateway
 that bills differently (a subscription, a markup) will differ.
