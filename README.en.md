@@ -123,6 +123,8 @@ gallery as a still picture: it can be downloaded, removed, or used as an input i
 line under it says why, and the tool result gives the model the reason and the picture's id, and tells
 it to ask you before drawing again. It is not copied to the session folder and does not become a
 recipe's cover. A reply that is not an image at all is not kept, and counts as a failed picture.
+A sheet can have at most 16777216 pixels (as many as 4096×4096), and a PNG at most 8192 px a side; a
+larger one is likewise kept as a still picture only.
 
 OpenAI's **gpt-image** models (`gpt-image-1.5`, `gpt-image-2`, `gpt-image-2.5-*`, `gpt-image-2.6-*`, …,
 with or without a gateway prefix) are known to draw a sheet that lines up. With any other model the GIF is still made, but the result and the
