@@ -1916,6 +1916,7 @@ window.__ModuleLoader__.load({
     function SettingsDrawer({ t, sessionDir = '', onClose, onSaved }) {
       const [info, setInfo] = useState(null);
       const [draft, setDraft] = useState(null);
+      const [resets, setResets] = useState([]); // overridden fields to give back to the row on save
       const [apiKey, setApiKey] = useState('');
       const [clearKey, setClearKey] = useState(false);
       const [models, setModels] = useState(null);
@@ -1976,7 +1977,36 @@ window.__ModuleLoader__.load({
         return h(DrawerFrame, { t, onClose }, h('div', { style: { color: C.faint } }, '…'));
       }
 
-      const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
+      const set = (patch) => {
+        // Changing a field takes its pending reset back.
+        setResets((keys) => keys.filter((key) => !(key in patch) || patch[key] === draft[key]));
+        setDraft((d) => ({ ...d, ...patch }));
+      };
+      const resetField = (key) => {
+        // The base URL goes with the provider, as when another one is picked.
+        const keys = key === 'provider' ? ['provider', 'baseURL'] : [key];
+        setResets((list) => [...new Set([...list, ...keys])]);
+        setDraft((d) => ({ ...d, ...Object.fromEntries(keys.map((k) => [k, info.defaults[k]])) }));
+      };
+      /** On a field the drawer overrides: the way back to the row's value. */
+      const resetLink = (key) =>
+        info.overrides?.includes(key) && !resets.includes(key)
+          ? h(
+              'button',
+              {
+                type: 'button',
+                title: t('resetFieldTitle'),
+                'data-dsh-images-reset': key,
+                onClick: (e) => {
+                  e?.stopPropagation?.();
+                  resetField(key);
+                },
+                style: { marginLeft: 'auto', flex: 'none', font: 'inherit', fontSize: 11.5, color: C.label, background: 'none', border: 'none', padding: 0, cursor: 'pointer' },
+              },
+              t('resetField'),
+            )
+          : null;
+      const fieldLabel = (key, id) => h('span', { style: { ...labelStyle, display: 'flex', gap: 8 } }, h('span', { id }, t(key)), resetLink(key));
       const providerOptions = [
         { value: '', label: info.sessionProvider ? t('providerSession', { name: info.sessionProvider }) : t('providerSessionNone') },
         ...info.providers.filter((p) => p.id !== '').map((p) => ({ value: p.id, label: p.name === p.id ? p.id : `${p.name} (${p.id})` })),
@@ -2019,9 +2049,13 @@ window.__ModuleLoader__.load({
 
       const save = () => {
         setSaving(true);
-        const body = { ...draft };
-        // Leave an untouched boolean out so saving other fields does not pin an override over cordis.patch.yml.
-        if (draft.saveToSession === info.values.saveToSession) delete body.saveToSession;
+        // Only what was changed goes out: a value sent back as it came would pin an override over
+        // cordis.patch.yml. null drops an override.
+        const body = {};
+        for (const key of Object.keys(draft)) {
+          if (resets.includes(key)) body[key] = null;
+          else if (draft[key] !== info.values[key]) body[key] = draft[key];
+        }
         if (clearKey) body.apiKey = null;
         else if (apiKey.trim() !== '') body.apiKey = apiKey.trim();
         postJson(SETTINGS_ROUTE, body)
@@ -2095,19 +2129,20 @@ window.__ModuleLoader__.load({
         sectionTitle(t('secProvider')),
         h(
           'label',
-          { style: field },
-          h('span', { style: labelStyle }, t('provider')),
+          // htmlFor: without it a label belongs to the first button or field in it, the reset link.
+          { style: field, htmlFor: 'dsh-images-provider' },
+          fieldLabel('provider'),
           h(
             'select',
-            { value: draft.provider ?? '', onChange: (e) => set({ provider: e.target.value, baseURL: e.target.value === 'custom' ? draft.baseURL : '' }), style: { ...inputStyle, appearance: 'auto' }, 'data-dsh-images-field': 'provider' },
+            { id: 'dsh-images-provider', value: draft.provider ?? '', onChange: (e) => set({ provider: e.target.value, baseURL: e.target.value === 'custom' ? draft.baseURL : '' }), style: { ...inputStyle, appearance: 'auto' }, 'data-dsh-images-field': 'provider' },
             providerOptions.map((o) => h('option', { key: o.value, value: o.value }, o.label)),
           ),
         ),
         h(
           'label',
-          { style: field },
-          h('span', { style: labelStyle }, t('baseURL')),
-          h('input', { type: 'url', value: draft.baseURL ?? '', placeholder: baseURLPlaceholder, onChange: (e) => set({ baseURL: e.target.value }), style: inputStyle, spellCheck: false, 'data-dsh-images-field': 'baseURL' }),
+          { style: field, htmlFor: 'dsh-images-base-url' },
+          fieldLabel('baseURL'),
+          h('input', { id: 'dsh-images-base-url', type: 'url', value: draft.baseURL ?? '', placeholder: baseURLPlaceholder, onChange: (e) => set({ baseURL: e.target.value }), style: inputStyle, spellCheck: false, 'data-dsh-images-field': 'baseURL' }),
           draft.provider !== 'custom' ? h('span', { style: hintStyle }, t('baseURLHint')) : null,
         ),
         h(
@@ -2128,7 +2163,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: field },
-          h('span', { id: 'dsh-images-model-label', style: labelStyle }, t('model')),
+          fieldLabel('model', 'dsh-images-model-label'),
           h(ModelCombo, { t, value: draft.model ?? '', placeholder: info.defaults.model || 'gpt-image-1.5', groups: pickerGroups, onChange: (v) => set({ model: v }), labelId: 'dsh-images-model-label' }),
           h('span', { style: { ...hintStyle, color: preview?.source === 'unknown' ? 'var(--dsw-alias-state-warn-primary, #f59e0b)' : C.faint } }, previewText || (models ? t('modelHintListed') : t('modelHint'))),
           preview && preview.gif === false ? h('span', { 'data-dsh-images-gif-hint': true, style: { ...hintStyle, color: WARN } }, t('gifModelHint')) : null,
@@ -2145,8 +2180,8 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: { display: 'flex', gap: 18, flexWrap: 'wrap' } },
-          h('div', { style: field }, h('span', { style: labelStyle }, t('size')), h(Segmented, { value: draft.size || 'auto', options: [...SIZES.map((v) => ({ value: v, label: v.replace('x', '×') })), { value: 'auto', label: t('auto') }], onChange: (v) => set({ size: v }) })),
-          h('div', { style: field }, h('span', { style: labelStyle }, t('quality')), h(Segmented, { value: draft.quality || '', options: [{ value: '', label: t('default') }, ...QUALITIES.map((v) => ({ value: v, label: v }))], onChange: (v) => set({ quality: v }) })),
+          h('div', { style: field }, fieldLabel('size'), h(Segmented, { value: draft.size || 'auto', options: [...SIZES.map((v) => ({ value: v, label: v.replace('x', '×') })), { value: 'auto', label: t('auto') }], onChange: (v) => set({ size: v }) })),
+          h('div', { style: field }, fieldLabel('quality'), h(Segmented, { value: draft.quality || '', options: [{ value: '', label: t('default') }, ...QUALITIES.map((v) => ({ value: v, label: v }))], onChange: (v) => set({ quality: v }) })),
         ),
 
         sectionTitle(t('secSaving')),
@@ -2160,6 +2195,7 @@ window.__ModuleLoader__.load({
               style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, cursor: 'pointer' },
             },
             h('span', { id: 'dsh-images-save-to-session-label', style: { fontSize: 13, color: C.primary, fontWeight: 500 } }, t('saveToSession')),
+            resetLink('saveToSession'),
             h(Toggle, {
               checked: draft.saveToSession === true,
               labelId: 'dsh-images-save-to-session-label',
@@ -2178,8 +2214,8 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 96px', gap: 10, alignItems: 'end' } },
-          h('label', { style: field }, h('span', { style: labelStyle }, t('pricePerImage')), h('input', { type: 'number', min: 0, step: 0.001, value: draft.pricePerImage || '', placeholder: '0', onChange: (e) => set({ pricePerImage: e.target.value === '' ? '' : Number(e.target.value) }), style: inputStyle, 'data-dsh-images-field': 'pricePerImage' })),
-          h('label', { style: field }, h('span', { style: labelStyle }, t('currency')), h('select', { value: draft.currency || 'USD', onChange: (e) => set({ currency: e.target.value }), style: { ...inputStyle, appearance: 'auto' } }, ['USD', 'CNY', 'EUR'].map((c) => h('option', { key: c, value: c }, c)))),
+          h('label', { style: field, htmlFor: 'dsh-images-price' }, fieldLabel('pricePerImage'), h('input', { id: 'dsh-images-price', type: 'number', min: 0, step: 0.001, value: draft.pricePerImage || '', placeholder: '0', onChange: (e) => set({ pricePerImage: e.target.value === '' ? '' : Number(e.target.value) }), style: inputStyle, 'data-dsh-images-field': 'pricePerImage' })),
+          h('label', { style: field, htmlFor: 'dsh-images-currency' }, fieldLabel('currency'), h('select', { id: 'dsh-images-currency', value: draft.currency || 'USD', onChange: (e) => set({ currency: e.target.value }), style: { ...inputStyle, appearance: 'auto' }, 'data-dsh-images-field': 'currency' }, ['USD', 'CNY', 'EUR'].map((c) => h('option', { key: c, value: c }, c)))),
         ),
         h('span', { style: hintStyle }, t('pricePerImageHint', { date: info.priceListDate })),
         catalogLine
@@ -3818,6 +3854,8 @@ window.__ModuleLoader__.load({
         catalogRetry: 'Download',
         statsTotal: '{n} images so far',
         statsNoCost: 'no cost recorded',
+        resetField: 'Reset',
+        resetFieldTitle: 'Set here. Reset to follow the plugin configuration again.',
         cancel: 'Cancel',
         save: 'Save',
         toolTitle: 'Image',
@@ -4090,6 +4128,8 @@ window.__ModuleLoader__.load({
         catalogRetry: '下载',
         statsTotal: '已生成 {n} 张',
         statsNoCost: '没有费用记录',
+        resetField: '恢复默认',
+        resetFieldTitle: '这一项用的是在这里保存的值；恢复后重新跟随插件配置。',
         cancel: '取消',
         save: '保存',
         toolTitle: '生图',

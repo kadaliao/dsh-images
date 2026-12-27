@@ -287,7 +287,13 @@ composer runs short of room it shrinks to its icon, like the conversation model'
 `/images off` it is gone.
 
 The same values can be set on the plugin's row in your profile patch (`cordis.patch.yml`); the
-drawer's values take precedence, and clearing a field in the drawer falls back to the row.
+drawer's values take precedence, and clearing a field in the drawer falls back to the row. The
+drawer saves only the fields you changed; the rest keep following the row. A field the drawer
+overrides has a **Reset** next to it: click it and save, and the field follows the row again
+(resetting the provider resets the base URL with it). In version 0.14.0 and earlier, saving any
+field also stored the other values in force. Those cannot be told from values you meant to set, so
+updating does not remove them: if a change to the row has no effect, reset those fields in the
+drawer.
 
 | Key | Default | What it does |
 | --- | --- | --- |

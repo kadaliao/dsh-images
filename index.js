@@ -1236,7 +1236,9 @@ export function apply(ctx, config) {
           currency: s.currency,
           saveToSession: s.saveToSession,
         },
-        defaults: { provider: base.provider, baseURL: base.baseURL, model: base.model, size: base.size, quality: base.quality, saveToSession: base.saveToSession },
+        // The row's own values, and the fields the panel's file sets over them.
+        defaults: Object.fromEntries(PANEL_FIELDS.map((key) => [key, base[key]])),
+        overrides: PANEL_FIELDS.filter((key) => (runtime.saved?.[key] ?? '') !== ''),
         effective: target
           ? { provider: target.provider, baseURL: target.baseURL, model: target.model, keySource: target.keySource, keyHint: hintOf(target.apiKey) }
           : { provider: '', baseURL: '', model: s.model, keySource: 'none', keyHint: '' },
