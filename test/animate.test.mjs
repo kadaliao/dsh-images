@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { deflateSync } from 'node:zlib';
 
 import { decodePng, encodeGif, frameDelay, gifCapable, layoutFor, sheetPrompt, sheetToGif, sliceFrames } from '../lib/animate.mjs';
 import { dimensionsOf, sniffMediaType } from '../lib/provider.mjs';
-import { sheetPng } from './fixtures.mjs';
+import { pngChunk, sheetPng } from './fixtures.mjs';
 
 /** The frames and delays a GIF declares, read back from its blocks. */
 function readGif(bytes) {
@@ -62,6 +63,39 @@ test('a PNG sheet is decoded, cut into its cells and encoded as a looping GIF', 
   assert.equal(sniffMediaType(gif.bytes), 'image/gif');
   assert.deepEqual(dimensionsOf(gif.bytes), { width: gif.width, height: gif.height });
   assert.deepEqual(readGif(gif.bytes), { frames: 6, delays: [80, 80, 80, 80, 80, 80], loops: true, ended: true });
+});
+
+/** An 8-bit RGBA PNG that declares `width`×`height` and holds `raw` as its pixel data, whatever its length. */
+function pngHolding(width, height, raw) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), pngChunk('IHDR', ihdr), pngChunk('IDAT', deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
+test('a PNG that declares no size or a huge one is refused', async () => {
+  const row = Buffer.alloc(8192 * 4 + 1);
+  assert.throws(() => decodePng(pngHolding(0, 4, row)), /invalid PNG size \(0x4\)/);
+  assert.throws(() => decodePng(pngHolding(4, 0, row)), /invalid PNG size \(4x0\)/);
+  assert.throws(() => decodePng(pngHolding(8193, 1, row)), /PNG is too large \(8193x1;/);
+  assert.throws(() => decodePng(pngHolding(1, 8193, row)), /PNG is too large \(1x8193;/);
+  // Each side is within its limit, the two together are not.
+  assert.throws(() => decodePng(pngHolding(8192, 2049, row)), /PNG is too large \(8192x2049;/);
+  assert.throws(() => decodePng(pngHolding(0xffffffff, 0xffffffff, row)), /PNG is too large/);
+  await assert.rejects(sheetToGif(pngHolding(8193, 8193, row), 'image/png', layoutFor(4)), /PNG is too large/);
+  assert.equal(decodePng(pngHolding(8192, 1, row)).data.length, 8192 * 4, 'the longest side allowed still decodes');
+});
+
+test('a PNG whose pixel data does not fit its size is refused', () => {
+  const exact = (4 * 4 + 1) * 4;
+  assert.throws(() => decodePng(pngHolding(4, 4, Buffer.alloc(8 * 1024 * 1024))), /more pixel data than its size/);
+  assert.throws(() => decodePng(pngHolding(4, 4, Buffer.alloc(exact - 1))), /pixel data is incomplete/);
+  assert.throws(() => decodePng(pngHolding(2000, 2000, Buffer.alloc(exact))), /pixel data is incomplete/);
+  // A few bytes too many do no harm.
+  const img = decodePng(pngHolding(4, 4, Buffer.alloc(exact + 3)));
+  assert.deepEqual([img.width, img.height, img.data.length], [4, 4, 64]);
 });
 
 test('large frames are scaled down and a busy frame survives LZW resets', () => {
