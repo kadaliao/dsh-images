@@ -228,9 +228,10 @@ test('an index replaced within the same millisecond is still read again', () => 
   const { atime, mtime } = statSync(file);
   utimesSync(file, atime, mtime);
   assert.deepEqual(listed(b), ['one']);
-  a.remove('one');
+  // One write for both: a second one could be given the first index's inode again (ext4 does that),
+  // and with the time set back nothing would tell the two apart.
   a.add({ id: 'two', createdAt: 1 });
-  a.flush();
+  a.remove('one');
   utimesSync(file, atime, mtime);
   assert.deepEqual(listed(b), ['two']);
 });
