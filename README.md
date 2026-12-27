@@ -235,7 +235,7 @@ GitHub 连不上时走 jsDelivr 镜像）：第一次打开时拉取，之后每
 | `editTransport` | `auto` | 带参考图时怎么发：`auto` 按供应商能力选，`edits` 固定 OpenAI 风格 multipart 编辑，`inline` 固定把图放进生成请求体（Agnes）。 |
 | `pricePerImage` / `currency` | — / `USD` | 插件算不出价格的模型，按这个单价计。 |
 | `priceCatalog` | LiteLLM | 兜底价目表：`false` 表示不用，或填另一个 LiteLLM 格式文件的 URL。 |
-| `enabled` | `true` | `false` 保留图库但不给模型提供工具；运行时用 `/images on`、`/images off` 切换。 |
+| `enabled` | `true` | `false` 保留图库但不给模型提供工具；运行时用 `/images on`、`/images off` 切换，切换的结果会保存，重启后仍有效，并优先于这里的值。 |
 | `timeoutMs` | `180000` | 一次请求最多等多久。 |
 | `workdir` | `~/.dsh/images/workspace` | 图片工作区的文件夹，玩法新开的对话都在这里。 |
 | `saveToSession` | `false` | `true` 时把生成的每张成品图额外存一份到 `<会话工作目录>/dsh-image/<id>.<ext>`；抽屉里的设置优先。 |
@@ -295,6 +295,11 @@ LiteLLM 价目表就是 LiteLLM 公开维护的
   `quality`、没额度。按它说的改。
 - **模型不画图，用文字描述代替** —— 看 `/images` 是否显示工具已开启，以及 **Plugins → Installed**
   里插件已启用。插件加载时正在进行的回合，下个回合才能看到工具。
+- **和 dsh-image-gen 等同样提供 `generate_image` 的插件一起装** —— Harness 不允许工具重名，同时只能有一个插件提供它，
+  后加载的那个注册不上。本插件注册不上时，两个工具都不提供，图库照常能用，图片面板顶部会说明原因，输入框里的图片模型
+  按钮不显示；dsh-image-gen 注册不上时会整个加载失败。二选一：
+  - 用另一个插件：运行 `/images off`，再重启 Harness。本插件不再占用 `generate_image` 和 `image_recipes`，图库还在。
+  - 用本插件：先停用另一个插件，再运行 `/images on`。
 - **刷新页面后对话里没有图** —— 这一行由 Web Client 半边绘制；安装或更新后再刷新一次。
 - **明明画过，图库却是空的** —— 图库在 `~/.dsh/cache/images/` 下，按 DSH home 分开；换了
   `DSH_HOME` 就是另一个图库。也可能是图库索引 `index.json` 坏了、读不出来：插件不会直接覆盖它，下次写入时先把它

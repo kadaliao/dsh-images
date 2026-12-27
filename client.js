@@ -1120,6 +1120,8 @@ window.__ModuleLoader__.load({
       const [failed, setFailed] = useState(false);
       const [loadingMore, setLoadingMore] = useState(false);
       const [totals, setTotals] = useState({});
+      // {tool, taken, reason} while images is on but the registry refused its tools.
+      const [toolProblem, setToolProblem] = useState(null);
       // Open with the drawer when the composer's model menu asked for it.
       const [settingsOpen, setSettingsOpen] = useState(() => {
         const asked = settingsAsk.pending;
@@ -1169,7 +1171,13 @@ window.__ModuleLoader__.load({
             }
             setFailed(false);
             setTotal(body.total ?? body.items.length);
-            getJson(STATE_ROUTE).then((st) => alive.current && st?.totals && setTotals(st.totals)).catch(() => {});
+            getJson(STATE_ROUTE)
+              .then((st) => {
+                if (!alive.current || !st) return;
+                if (st.totals) setTotals(st.totals);
+                setToolProblem(st.toolProblem ?? null);
+              })
+              .catch(() => {});
             const fresh = body.items.map(decorate);
             const known = itemsRef.current;
             if (known === null) {
@@ -1459,6 +1467,15 @@ window.__ModuleLoader__.load({
           style: { position: 'relative', height: '100%', width: '100%', overflowY: 'auto', background: C.base, color: C.primary, fontSize: FONT, boxSizing: 'border-box' },
         },
         header,
+        // The plugin list shows the plugin as running, so this is where the person learns of it.
+        toolProblem
+          ? h(
+              'div',
+              { role: 'status', 'data-dsh-images-tool-problem': toolProblem.tool, style: { margin: '14px 24px 0', padding: '10px 14px', border: `1px solid ${C.border1}`, borderRadius: 10, background: C.layer2, fontSize: SMALL, lineHeight: 1.6 } },
+              h('div', { style: { fontWeight: 600, color: WARN } }, t('toolProblemTitle')),
+              h('div', { style: { color: C.primary, overflowWrap: 'anywhere' } }, t(toolProblem.taken ? 'toolTaken' : 'toolRefused', { tool: toolProblem.tool, reason: toolProblem.reason })),
+            )
+          : null,
         body,
         box.at >= 0 && items ? h(Lightbox, { t, items, index: box.at, onClose: box.close, onStep: box.step, onOpenSession: openSession, sessionTitle: sessions?.title }) : null,
         settingsOpen
@@ -2364,7 +2381,8 @@ window.__ModuleLoader__.load({
           if (!body) return;
           seatSet({
             loaded: true,
-            enabled: body.enabled !== false,
+            // On, but another plugin holds the tool's name: this model draws nothing either.
+            enabled: body.enabled !== false && !body.toolProblem,
             model: typeof body.model === 'string' ? body.model : '',
             defaultModel: typeof body.defaultModel === 'string' ? body.defaultModel : '',
             used: Array.isArray(body.used) ? body.used.filter((id) => typeof id === 'string' && id !== '') : [],
@@ -3929,6 +3947,9 @@ window.__ModuleLoader__.load({
         loadMore: 'Load more',
         empty: 'No images yet. Ask the model for a picture in any conversation — "draw me a poster for…" — and it appears here, newest first.',
         unavailable: 'The gallery is not reachable. Refresh the page, or check the plugin is enabled.',
+        toolProblemTitle: 'The model cannot draw with Images right now',
+        toolTaken: 'Another plugin, such as dsh-image-gen, already offers a tool named {tool}, and only one plugin can. The gallery still works. To use Images, disable the other plugin, then run /images on. To use the other one, run /images off.',
+        toolRefused: 'Harness refused the tool {tool}: {reason}. The gallery still works.',
         justNow: 'just now',
         minutesAgo: '{n} min ago',
         hoursAgo: '{n} h ago',
@@ -4206,6 +4227,9 @@ window.__ModuleLoader__.load({
         loadMore: '加载更多',
         empty: '还没有图片。在任何会话里让模型画一张——"给我画一张……的海报"——它就会出现在这里，最新的在前。',
         unavailable: '连不上图库。刷新页面，或确认插件已启用。',
+        toolProblemTitle: '模型现在不能用本插件画图',
+        toolTaken: '已有别的插件（比如 dsh-image-gen）提供了同名工具 {tool}，同名工具只能有一个。图库照常能用。想用本插件：停用那个插件，再运行 /images on。想用那个插件：运行 /images off。',
+        toolRefused: 'Harness 没有接受工具 {tool}：{reason}。图库照常能用。',
         justNow: '刚刚',
         minutesAgo: '{n} 分钟前',
         hoursAgo: '{n} 小时前',

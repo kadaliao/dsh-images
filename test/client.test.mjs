@@ -884,6 +884,47 @@ test('every picture shows its model and cost; the header sums what was spent', a
   hooks.runCleanups();
 });
 
+test('another plugin holding the tool\'s name: the panel says so above the gallery, and the composer hides the model', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const component = (name) => seen.slots.find((s) => s.options.name === name).component;
+  let state = { enabled: true, toolProblem: { tool: 'generate_image', taken: true, reason: 'tool "generate_image" is already registered' }, model: 'gpt-image-1', defaultModel: '', used: [], total: 1, totals: {} };
+  globalThis.fetch = async (url) => ({
+    ok: true,
+    json: async () => (String(url).startsWith('/__dsh_images/state') ? state : { total: 1, hasMore: false, items: [{ id: 'a', url: '/__dsh_images/file/a', width: 1, height: 1, prompt: 'x', model: 'gpt-image-1', createdAt: Date.now() }] }),
+  });
+  const show = async (name) => {
+    hooks.reset();
+    component(name)({});
+    await flush();
+    await flush();
+    hooks.rewind();
+    return component(name)({});
+  };
+  const notice = (tree) => findAll(tree, (n) => n.props['data-dsh-images-tool-problem'] !== undefined)[0];
+
+  let tree = await show('main');
+  assert.equal(notice(tree).props['data-dsh-images-tool-problem'], 'generate_image');
+  assert.match(collect(notice(tree)).join(' '), /cannot draw.*dsh-image-gen.*generate_image.*\/images on.*\/images off/s);
+  assert.ok(findAll(tree, (n) => n.props['data-dsh-images-grid'])[0], 'the gallery is still there');
+  assert.equal(await show('conversation.input.right'), null);
+
+  // Refused for another reason: the Harness's own words, and no advice about another plugin.
+  state = { ...state, toolProblem: { tool: 'image_recipes', taken: false, reason: 'bad schema' } };
+  const refused = collect(notice(await show('main'))).join(' ');
+  assert.match(refused, /image_recipes: bad schema/);
+  assert.doesNotMatch(refused, /dsh-image-gen/);
+
+  // Registered after all: no notice, and the composer has its model again.
+  const { toolProblem: _gone, ...fine } = state;
+  state = fine;
+  assert.equal(notice(await show('main')), undefined);
+  tree = await show('conversation.input.right');
+  assert.ok(findAll(tree, (n) => n.props['data-dsh-images-model-seat'] === 'gpt-image-1')[0]);
+  hooks.runCleanups();
+});
+
 test('the settings drawer shows what is in force, tests the connection, and saves without echoing the key', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();

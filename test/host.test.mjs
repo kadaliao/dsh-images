@@ -18,11 +18,12 @@ afterEach(() => {
 /**
  * The Harness beneath the plugin: a tool registry, a settings service holding one
  * provider profile, a credentials service, an attachment store and the web
- * server's routes. `reply` is what the provider answers.
+ * server's routes. `reply` is what the provider answers; `taken` names the tools
+ * another plugin registered first.
  */
-function harness({ home, config = { model: 'gpt-image-1' }, reply, status = 200, attachments = true, catalog = LITELLM_SAMPLE, community, workspaceRegistry, workingDirectory } = {}) {
+function harness({ home, config = { model: 'gpt-image-1' }, reply, status = 200, attachments = true, catalog = LITELLM_SAMPLE, community, workspaceRegistry, workingDirectory, taken = [] } = {}) {
   process.env.DSH_HOME = home ?? mkdtempSync(join(tmpdir(), 'images-home-'));
-  const tools = new Map();
+  const tools = new Map(taken.map((name) => [name, { name, foreign: true }]));
   const routes = new Map();
   const commands = new Map();
   const disposers = [];
@@ -85,6 +86,8 @@ function harness({ home, config = { model: 'gpt-image-1' }, reply, status = 200,
     get: (name) => services[name],
     tools: {
       register(definition) {
+        // As the Harness's registry refuses a second tool of the same name.
+        if (tools.has(definition.name)) throw new Error(`tool "${definition.name}" is already registered (for a per-agent variant, register through that agent's \`agent.ctx\` instead)`);
         tools.set(definition.name, definition);
         return () => tools.delete(definition.name);
       },
@@ -465,6 +468,66 @@ test('/images off takes the tool away and on brings it back', async () => {
   assert.deepEqual([...h.tools.keys()], [TOOL_NAME, 'image_recipes']);
   await h.run({ prompt: 'x' });
   assert.match(run('').text, /1 image in the gallery/);
+});
+
+test('another plugin holding generate_image leaves the gallery, the recipes and /images working', async () => {
+  const h = harness({ taken: [TOOL_NAME] });
+  assert.deepEqual([...h.tools.keys()], [TOOL_NAME], 'image_recipes is not offered alone');
+  assert.equal(h.tools.get(TOOL_NAME).foreign, true);
+
+  const state = await h.request('/__dsh_images/state');
+  assert.equal(state.enabled, true);
+  assert.equal(state.toolProblem.tool, TOOL_NAME);
+  assert.equal(state.toolProblem.taken, true);
+  assert.match(state.toolProblem.reason, /already registered/);
+  assert.deepEqual((await h.request('/__dsh_images/list')).items, []);
+  assert.equal((await h.request('/__dsh_images/recipes')).ok, true);
+  // Without a page to show it, the command says so.
+  const run = (line) => h.commands.get('images').handler({ rawInput: line });
+  assert.match(run('').text, /No images yet.*another plugin/s);
+
+  // The other plugin is disabled: on takes the name, and the problem is gone.
+  h.tools.delete(TOOL_NAME);
+  assert.match(run('on').text, /the model can call generate_image/);
+  assert.deepEqual([...h.tools.keys()], [TOOL_NAME, 'image_recipes']);
+  assert.equal((await h.request('/__dsh_images/state')).toolProblem, undefined);
+  assert.equal((await h.run({ prompt: 'x' })).ok, true);
+});
+
+test('another plugin holding image_recipes alone: generate_image is taken back too', async () => {
+  const h = harness({ taken: ['image_recipes'] });
+  assert.deepEqual([...h.tools.keys()], ['image_recipes']);
+  assert.equal(h.tools.get('image_recipes').foreign, true);
+  const state = await h.request('/__dsh_images/state');
+  assert.equal(state.toolProblem.tool, 'image_recipes');
+  assert.equal(state.toolProblem.taken, true);
+  h.unload();
+  assert.deepEqual([...h.tools.keys()], ['image_recipes'], 'unloading leaves the other plugin\'s tool');
+});
+
+test('/images on while another plugin holds the name says so and is remembered; off clears it', async () => {
+  const h = harness();
+  const run = (line) => h.commands.get('images').handler({ rawInput: line });
+  run('off');
+  h.tools.set(TOOL_NAME, { name: TOOL_NAME, foreign: true });
+  const { text } = run('on');
+  assert.doesNotMatch(text, /the model can call/);
+  assert.match(text, /another plugin.*generate_image.*\/images on.*\/images off/s);
+  assert.deepEqual([...h.tools.keys()], [TOOL_NAME]);
+  const saved = () => JSON.parse(readFileSync(join(h.home, 'cache', 'images', 'enabled.json'), 'utf8'));
+  assert.deepEqual(saved(), { enabled: true }, 'it comes back by itself once the name is free');
+
+  assert.match(run('off').text, /images is off/);
+  assert.deepEqual(saved(), { enabled: false });
+  assert.equal(h.tools.get(TOOL_NAME).foreign, true, 'the other plugin keeps its tool');
+  const state = await h.request('/__dsh_images/state');
+  assert.equal(state.enabled, false);
+  assert.equal(state.toolProblem, undefined);
+  h.unload();
+
+  // The name is free at the next start.
+  writeFileSync(join(h.home, 'cache', 'images', 'enabled.json'), JSON.stringify({ enabled: true }), 'utf8');
+  assert.deepEqual([...harness({ home: h.home }).tools.keys()], [TOOL_NAME, 'image_recipes']);
 });
 
 test('the gallery outlives a restart', async () => {
