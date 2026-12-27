@@ -45,6 +45,7 @@ function harness({ home, config = { model: 'gpt-image-1' }, reply, status = 200,
       const bytes = Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
       return { ok: true, status: 200, headers: new Map(), arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
     }
+    if (String(url).endsWith('/gone.png')) return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
     if (String(url).endsWith('/picture.png')) return { ok: true, status: 200, arrayBuffer: async () => PNG_2x3.buffer.slice(PNG_2x3.byteOffset, PNG_2x3.byteOffset + PNG_2x3.byteLength) };
     const sent = init.body instanceof FormData ? Object.fromEntries([...init.body.keys()].map((k) => [k, init.body.getAll(k)])) : JSON.parse(init.body);
     const body = typeof reply === 'function' ? reply(sent) : reply ?? { data: [{ b64_json: PNG_2x3.toString('base64') }] };
@@ -674,6 +675,166 @@ test('without the catalog a model nothing knows falls back to the typed price, a
   const off = harness({ config: { model: 'mystery-draw', priceCatalog: false } });
   assert.equal((await off.run({ prompt: 'x' })).cost, undefined);
   assert.equal(off.calls.filter((c) => c.url.includes('model_prices')).length, 0);
+});
+
+// --- pictures that fail on their own ---------------------------------------------------
+
+/** A sprite sheet the GIF encoder refuses: a real PNG, declared interlaced. */
+async function interlacedSheet() {
+  const sheet = await sheetPng(2, 2, 8);
+  sheet[28] = 1;
+  return sheet;
+}
+const filesOf = (h) => {
+  const dir = join(h.home, 'cache', 'images', 'files');
+  return existsSync(dir) ? readdirSync(dir).sort() : [];
+};
+
+test('one picture of a call failing leaves the others, says which and why, and asks for no redraw', async () => {
+  const h = harness({ reply: { data: [{ b64_json: PNG_2x3.toString('base64') }, { url: 'https://cdn.example/gone.png' }] } });
+  const tool = h.tools.get(TOOL_NAME);
+  const value = await h.run({ prompt: 'two cats', n: 2 });
+  assert.equal(value.ok, true);
+  assert.equal(value.images.length, 1);
+  assert.deepEqual(value.failures, [{ index: 2, error: 'could not download the image (404)' }]);
+  assert.equal(h.calls.filter((c) => c.url.includes('/images/')).length, 1, 'the provider is asked once');
+
+  // What was saved is in the gallery; nothing is left of what was not.
+  const { items } = await h.request('/__dsh_images/list');
+  assert.deepEqual(items.map((i) => i.id), [value.images[0].id]);
+  assert.deepEqual(filesOf(h), [`${value.images[0].id}.png`]);
+
+  // The provider drew two, so the call costs two, and the picture kept costs one.
+  assert.deepEqual(value.cost, { amount: 0.334, currency: 'USD', source: 'list' });
+  assert.equal(items[0].cost.amount, 0.167);
+
+  const blocks = renderResult({}, value);
+  assert.match(blocks[0].text, /^Generated 1 image with gpt-image-1/);
+  assert.ok(blocks[0].text.includes(`\nImage 1: id ${value.images[0].id}, 2×3 image/png, saved at ${value.images[0].path}\n`));
+  assert.match(blocks[0].text, /1 of the 2 images the provider returned could not be saved \(image 2: could not download the image \(404\)\)/);
+  assert.match(blocks[0].text, /do not draw the whole set again/);
+  assert.match(blocks[0].text, /ask before drawing/);
+  assert.equal(blocks.filter((b) => b.type === 'image').length, 1);
+  const meta = tool.output.presentationMeta({}, value);
+  assert.deepEqual(meta.ids, [value.images[0].id]);
+  assert.equal(meta.media.length, 1);
+  assert.deepEqual(meta.failures, value.failures);
+  h.unload();
+
+  // The first one failing does not keep the second from being saved, nor change its number.
+  const g = harness({ reply: { data: [{ url: 'https://cdn.example/gone.png' }, { url: 'https://cdn.example/picture.png' }] } });
+  const second = await g.run({ prompt: 'two cats', n: 2 });
+  assert.equal(second.images.length, 1);
+  assert.deepEqual(second.failures.map((f) => f.index), [1]);
+  assert.match(renderResult({}, second)[0].text, /\nImage 2: id /);
+});
+
+test('a call none of whose pictures can be saved fails, and says it may have been charged', async () => {
+  const gone = { url: 'https://cdn.example/gone.png' };
+  const h = harness({ reply: { data: [gone] } });
+  await assert.rejects(h.run({ prompt: 'x' }), /drew the image, but it could not be saved: could not download the image \(404\)\. .*may already have charged.*ask the user/);
+  assert.equal((await h.request('/__dsh_images/state')).total, 0);
+  assert.deepEqual(filesOf(h), []);
+  h.unload();
+
+  const two = harness({ reply: { data: [gone, gone] } });
+  await assert.rejects(two.run({ prompt: 'x', n: 2 }), /drew 2 images, but none could be saved: image 1: could not download the image \(404\); image 2: could not download/);
+});
+
+test('cancelling while a picture downloads is reported as a cancellation; what was saved stays', async () => {
+  const h = harness({ reply: { data: [{ b64_json: PNG_2x3.toString('base64') }, { url: 'https://cdn.example/slow.png' }] } });
+  const stop = new AbortController();
+  const answer = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/slow.png')) return answer(url, init);
+    stop.abort();
+    throw init.signal.reason;
+  };
+  await assert.rejects(h.tools.get(TOOL_NAME).execute({ prompt: 'x', n: 2 }, { ...h.exec, signal: stop.signal }), /the image request was cancelled/);
+  assert.equal((await h.request('/__dsh_images/state')).total, 1);
+  assert.equal(filesOf(h).length, 1);
+});
+
+test('a sprite sheet that cannot become a GIF is kept in the gallery as a still picture', async () => {
+  const sheet = await interlacedSheet();
+  const sessionDir = mkdtempSync(join(tmpdir(), 'images-session-sheet-'));
+  const h = harness({
+    config: { model: 'flux-pro', saveToSession: true },
+    workingDirectory: { get: () => sessionDir },
+    reply: { data: [{ b64_json: sheet.toString('base64') }] },
+  });
+  const tool = h.tools.get(TOOL_NAME);
+  await h.tools.get('image_recipes').execute({ action: 'save', recipe: { title: { en: 'Bouncing dot' }, prompt: 'a bouncing dot', params: { frames: 4 } } }, {});
+  const value = await h.run({ recipe: 'mine:bouncing-dot' });
+  const [img] = value.images;
+  assert.equal(img.gifError, 'interlaced PNG is not supported');
+  assert.equal(value.failures, undefined);
+  assert.deepEqual([img.mediaType, img.width, img.height, img.animation, img.sheetPath], ['image/png', 16, 16, undefined, undefined]);
+  assert.equal(readFileSync(img.path).equals(sheet), true);
+  assert.equal(img.image.mediaType, 'image/png');
+  // There is no animation whose frames may not line up.
+  assert.equal(value.gifUnverified, undefined);
+
+  // Not a finished picture: no copy in the session folder, and no cover for the recipe.
+  assert.equal(img.sessionPath, undefined);
+  assert.equal(img.sessionError, undefined);
+  assert.equal(existsSync(join(sessionDir, 'dsh-image')), false);
+  const mine = (await h.request('/__dsh_images/recipes')).recipes.find((r) => r.ref === 'mine:bouncing-dot');
+  assert.equal(mine.uses, 1);
+  assert.equal(mine.coverUrl, undefined);
+
+  const [text] = renderResult({}, value);
+  assert.match(text.text, /^Generated 1 image with flux-pro/);
+  assert.match(text.text, /could not be turned into a GIF \(interlaced PNG is not supported\)/);
+  assert.ok(text.text.includes(`kept as a still picture instead (id ${img.id})`));
+  assert.match(text.text, /ask before drawing/);
+  const meta = tool.output.presentationMeta({}, value);
+  assert.deepEqual(meta.gifErrors, [img.gifError]);
+  assert.deepEqual(meta.media, [{ mediaType: 'image/png', width: 16, height: 16 }]);
+
+  // In the gallery like any picture, so it can be removed, and leaves no file behind.
+  const { items } = await h.request('/__dsh_images/list');
+  assert.deepEqual(items.map((i) => [i.id, i.mediaType, i.animation]), [[img.id, 'image/png', undefined]]);
+  assert.equal(filesOf(h).length, 1);
+  assert.deepEqual(await h.request('/__dsh_images/delete', { method: 'POST', body: { id: img.id } }), { ok: true });
+  assert.deepEqual(filesOf(h), []);
+});
+
+test('a sprite sheet in no known image format is a failure, and nothing of it is kept', async () => {
+  const h = harness({ reply: { data: [{ b64_json: Buffer.from('<html>this is not a picture</html>').toString('base64') }] } });
+  let saved = 0;
+  h.ctx.get('attachments').saveImage = async () => {
+    saved += 1;
+  };
+  await assert.rejects(h.run({ prompt: 'a bouncing dot', frames: 4 }), /could not be saved: .*not a PNG, JPEG, WebP or GIF image/);
+  assert.equal(saved, 0);
+  assert.equal((await h.request('/__dsh_images/state')).total, 0);
+  assert.deepEqual(filesOf(h), []);
+});
+
+test('a picture whose files cannot all be written leaves none of them', async () => {
+  const sheet = await sheetPng(2, 2, 8);
+  const h = harness({ reply: { data: [{ b64_json: sheet.toString('base64') }, { b64_json: sheet.toString('base64') }] } });
+  // Know the first picture's id, and put a folder where its GIF goes.
+  const now = 1_700_000_000_000;
+  const rands = [0.123456789, 0.987654321];
+  const firstId = `${now.toString(36)}-${rands[0].toString(36).slice(2, 8)}`;
+  mkdirSync(join(h.home, 'cache', 'images', 'files', `${firstId}.gif`), { recursive: true });
+  const origNow = Date.now;
+  const origRandom = Math.random;
+  Date.now = () => now;
+  Math.random = () => rands.shift() ?? 0.5;
+  let value;
+  try {
+    value = await h.run({ prompt: 'a bouncing dot', frames: 4, n: 2 });
+  } finally {
+    Date.now = origNow;
+    Math.random = origRandom;
+  }
+  assert.deepEqual(value.failures.map((f) => f.index), [1]);
+  assert.match(value.failures[0].error, /EISDIR/);
+  const { id } = value.images[0];
+  assert.deepEqual(filesOf(h), [`${firstId}.gif`, `${id}-sheet.png`, `${id}.gif`].sort());
 });
 
 // --- recipes ---------------------------------------------------------------------------
