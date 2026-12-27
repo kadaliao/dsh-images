@@ -839,6 +839,24 @@ window.__ModuleLoader__.load({
           : t('sessionCopyFailed', { reason });
       return h('div', { 'data-dsh-images-session-copy-warning': true, style: { fontSize: 11.5, color: WARN, lineHeight: 1.5 } }, text);
     };
+    const failuresOf = (meta) => (Array.isArray(meta?.failures) ? meta.failures.filter((f) => f && typeof f === 'object') : []);
+    /** The line under the pictures of a call when some the provider drew could not be saved. */
+    const failuresWarning = (t, meta) => {
+      const failures = failuresOf(meta);
+      if (failures.length === 0) return null;
+      const total = failures.length + (Array.isArray(meta?.ids) ? meta.ids.length : 0);
+      const reason = [...new Set(failures.map((f) => String(f.error ?? '')).filter(Boolean))].join('; ');
+      return h('div', { 'data-dsh-images-failures-warning': true, style: { fontSize: 11.5, color: WARN, lineHeight: 1.5 } }, t('partialFailed', { failed: failures.length, total, reason }));
+    };
+    /** The line under a sprite sheet shown as it is, because no GIF could be made from it. */
+    const gifFailedWarning = (t, meta) => {
+      const errors = Array.isArray(meta?.gifErrors) ? meta.gifErrors.filter((e) => typeof e === 'string' && e !== '') : [];
+      if (errors.length === 0) return null;
+      const total = Array.isArray(meta?.ids) ? meta.ids.length : errors.length;
+      const reason = [...new Set(errors)].join('; ');
+      const text = errors.length < total ? t('gifPartialFailed', { failed: errors.length, total, reason }) : t('gifFailed', { reason });
+      return h('div', { 'data-dsh-images-gif-failed-warning': true, style: { fontSize: 11.5, color: WARN, lineHeight: 1.5 } }, text);
+    };
 
     // --- the tool call in the conversation -----------------------------------------
 
@@ -869,6 +887,8 @@ window.__ModuleLoader__.load({
       const ids = Array.isArray(meta.ids) ? meta.ids.map(String) : [];
       const out = [];
       const count = Math.max(ids.length, refs.length);
+      // The call's cost covers what the provider drew, the pictures that could not be saved included.
+      const drawn = count + failuresOf(meta).length;
       for (let i = 0; i < count; i += 1) {
         const ref = refs[i]?.attachment;
         // The gallery file's own facts: for a GIF the attachment is its sprite sheet.
@@ -883,7 +903,7 @@ window.__ModuleLoader__.load({
           ...(media?.frames ? { animation: { frames: media.frames } } : {}),
           prompt: typeof meta.prompt === 'string' ? meta.prompt : undefined,
           model: typeof meta.model === 'string' ? meta.model : undefined,
-          cost: meta.cost && typeof meta.cost === 'object' && count > 0 ? { ...meta.cost, amount: Number(meta.cost.amount) / count } : undefined,
+          cost: meta.cost && typeof meta.cost === 'object' ? { ...meta.cost, amount: Number(meta.cost.amount) / drawn } : undefined,
         });
       }
       return out;
@@ -1003,6 +1023,8 @@ window.__ModuleLoader__.load({
         body,
         settled && !block.isError ? gifWarning(t, block.meta) : null,
         settled && !block.isError ? sessionCopyWarning(t, block.meta) : null,
+        settled && !block.isError ? gifFailedWarning(t, block.meta) : null,
+        settled && !block.isError ? failuresWarning(t, block.meta) : null,
         box.at >= 0 ? h(Lightbox, { t, items: shown, index: box.at, onClose: box.close, onStep: box.step }) : null,
       );
     }
@@ -1089,6 +1111,8 @@ window.__ModuleLoader__.load({
         ),
         gifWarning(t, state.meta) ? h('div', { style: { flexBasis: '100%' } }, gifWarning(t, state.meta)) : null,
         sessionCopyWarning(t, state.meta) ? h('div', { style: { flexBasis: '100%' } }, sessionCopyWarning(t, state.meta)) : null,
+        gifFailedWarning(t, state.meta) ? h('div', { style: { flexBasis: '100%' } }, gifFailedWarning(t, state.meta)) : null,
+        failuresWarning(t, state.meta) ? h('div', { style: { flexBasis: '100%' } }, failuresWarning(t, state.meta)) : null,
         box.at >= 0 ? h(Lightbox, { t, items: shown, index: box.at, onClose: box.close, onStep: box.step }) : null,
       );
     }
@@ -1104,6 +1128,8 @@ window.__ModuleLoader__.load({
       const [loadingMore, setLoadingMore] = useState(false);
       const [totals, setTotals] = useState({});
       const [unsaved, setUnsaved] = useState(''); // why the Host cannot write the gallery's index
+      // {tool, taken, reason} while images is on but the registry refused its tools.
+      const [toolProblem, setToolProblem] = useState(null);
       // Open with the drawer when the composer's model menu asked for it.
       const [settingsOpen, setSettingsOpen] = useState(() => {
         const asked = settingsAsk.pending;
@@ -1155,8 +1181,9 @@ window.__ModuleLoader__.load({
             setTotal(body.total ?? body.items.length);
             getJson(STATE_ROUTE)
               .then((st) => {
-                if (!alive.current || !st?.totals) return;
-                setTotals(st.totals);
+                if (!alive.current || !st) return;
+                if (st.totals) setTotals(st.totals);
+                setToolProblem(st.toolProblem ?? null);
                 setUnsaved(st.unsaved ?? '');
               })
               .catch(() => {});
@@ -1460,6 +1487,15 @@ window.__ModuleLoader__.load({
         },
         header,
         unsaved && tab === 'gallery' ? h('div', { role: 'status', 'data-dsh-images-unsaved': true, style: { ...alertStyle, margin: '14px 24px 0' } }, t('galleryUnsaved', { reason: whyText(t, unsaved) })) : null,
+        // The plugin list shows the plugin as running, so this is where the person learns of it.
+        toolProblem
+          ? h(
+              'div',
+              { role: 'status', 'data-dsh-images-tool-problem': toolProblem.tool, style: { margin: '14px 24px 0', padding: '10px 14px', border: `1px solid ${C.border1}`, borderRadius: 10, background: C.layer2, fontSize: SMALL, lineHeight: 1.6 } },
+              h('div', { style: { fontWeight: 600, color: WARN } }, t('toolProblemTitle')),
+              h('div', { style: { color: C.primary, overflowWrap: 'anywhere' } }, t(toolProblem.taken ? 'toolTaken' : 'toolRefused', { tool: toolProblem.tool, reason: toolProblem.reason })),
+            )
+          : null,
         body,
         box.at >= 0 && items ? h(Lightbox, { t, items, index: box.at, onClose: box.close, onStep: box.step, onOpenSession: openSession, sessionTitle: sessions?.title }) : null,
         settingsOpen
@@ -2385,7 +2421,8 @@ window.__ModuleLoader__.load({
           if (!body) return;
           seatSet({
             loaded: true,
-            enabled: body.enabled !== false,
+            // On, but another plugin holds the tool's name: this model draws nothing either.
+            enabled: body.enabled !== false && !body.toolProblem,
             model: typeof body.model === 'string' ? body.model : '',
             defaultModel: typeof body.defaultModel === 'string' ? body.defaultModel : '',
             used: Array.isArray(body.used) ? body.used.filter((id) => typeof id === 'string' && id !== '') : [],
@@ -3923,6 +3960,9 @@ window.__ModuleLoader__.load({
         gifModelHint: 'This model may not support GIF generation; gpt-image models are known to work.',
         sessionCopyFailed: 'Could not copy the image to the session folder (dsh-image/): {reason}',
         sessionCopyPartialFailed: 'Could not copy {failed} of {total} images to the session folder (dsh-image/): {reason}',
+        gifFailed: 'Could not make the GIF, so its sprite sheet was kept as a still picture: {reason}',
+        gifPartialFailed: 'Could not make {failed} of {total} GIFs, so the sprite sheet was kept as a still picture: {reason}',
+        partialFailed: '{failed} of {total} images could not be saved: {reason}. The provider may have charged for it all the same.',
         zoomIn: 'Zoom in (+, wheel)',
         zoomOut: 'Zoom out (−, wheel)',
         zoomReset: 'Fit to screen (0)',
@@ -3957,6 +3997,9 @@ window.__ModuleLoader__.load({
         unavailable: 'The gallery is not reachable. Refresh the page, or check the plugin is enabled.',
         galleryUnsaved: 'The latest changes to the gallery are not saved: {reason}. Images keeps trying; restarting Harness before it succeeds undoes them.',
         removeFailed: 'Not removed: {reason}.',
+        toolProblemTitle: 'The model cannot draw with Images right now',
+        toolTaken: 'Another plugin, such as dsh-image-gen, already offers a tool named {tool}, and only one plugin can. The gallery still works. To use Images, disable the other plugin, then run /images on. To use the other one, run /images off.',
+        toolRefused: 'Harness refused the tool {tool}: {reason}. The gallery still works.',
         justNow: 'just now',
         minutesAgo: '{n} min ago',
         hoursAgo: '{n} h ago',
@@ -4207,6 +4250,9 @@ window.__ModuleLoader__.load({
         gifModelHint: '该模型不一定支持 GIF 素材生成；已知 GPT 系列生图模型（gpt-image-*）可以。',
         sessionCopyFailed: '未能将图片复制到会话文件夹（dsh-image/）：{reason}',
         sessionCopyPartialFailed: '有 {failed}/{total} 张图片未能复制到会话文件夹（dsh-image/）：{reason}',
+        gifFailed: '未能合成 GIF，已把精灵图作为静态图保留：{reason}',
+        gifPartialFailed: '有 {failed}/{total} 张 GIF 未能合成，已把精灵图作为静态图保留：{reason}',
+        partialFailed: '有 {failed}/{total} 张图片未能保存：{reason}。供应商可能仍会收费。',
         zoomIn: '放大（+ 或滚轮）',
         zoomOut: '缩小（− 或滚轮）',
         zoomReset: '适应屏幕（0）',
@@ -4241,6 +4287,9 @@ window.__ModuleLoader__.load({
         unavailable: '连不上图库。刷新页面，或确认插件已启用。',
         galleryUnsaved: '图库最近的改动还没有保存：{reason}。插件会继续重试；在保存成功之前重启 Harness，这些改动会丢失。',
         removeFailed: '没有移除：{reason}。',
+        toolProblemTitle: '模型现在不能用本插件画图',
+        toolTaken: '已有别的插件（比如 dsh-image-gen）提供了同名工具 {tool}，同名工具只能有一个。图库照常能用。想用本插件：停用那个插件，再运行 /images on。想用那个插件：运行 /images off。',
+        toolRefused: 'Harness 没有接受工具 {tool}：{reason}。图库照常能用。',
         justNow: '刚刚',
         minutesAgo: '{n} 分钟前',
         hoursAgo: '{n} 小时前',

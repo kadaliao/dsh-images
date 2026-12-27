@@ -884,6 +884,47 @@ test('every picture shows its model and cost; the header sums what was spent', a
   hooks.runCleanups();
 });
 
+test('another plugin holding the tool\'s name: the panel says so above the gallery, and the composer hides the model', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const component = (name) => seen.slots.find((s) => s.options.name === name).component;
+  let state = { enabled: true, toolProblem: { tool: 'generate_image', taken: true, reason: 'tool "generate_image" is already registered' }, model: 'gpt-image-1', defaultModel: '', used: [], total: 1, totals: {} };
+  globalThis.fetch = async (url) => ({
+    ok: true,
+    json: async () => (String(url).startsWith('/__dsh_images/state') ? state : { total: 1, hasMore: false, items: [{ id: 'a', url: '/__dsh_images/file/a', width: 1, height: 1, prompt: 'x', model: 'gpt-image-1', createdAt: Date.now() }] }),
+  });
+  const show = async (name) => {
+    hooks.reset();
+    component(name)({});
+    await flush();
+    await flush();
+    hooks.rewind();
+    return component(name)({});
+  };
+  const notice = (tree) => findAll(tree, (n) => n.props['data-dsh-images-tool-problem'] !== undefined)[0];
+
+  let tree = await show('main');
+  assert.equal(notice(tree).props['data-dsh-images-tool-problem'], 'generate_image');
+  assert.match(collect(notice(tree)).join(' '), /cannot draw.*dsh-image-gen.*generate_image.*\/images on.*\/images off/s);
+  assert.ok(findAll(tree, (n) => n.props['data-dsh-images-grid'])[0], 'the gallery is still there');
+  assert.equal(await show('conversation.input.right'), null);
+
+  // Refused for another reason: the Harness's own words, and no advice about another plugin.
+  state = { ...state, toolProblem: { tool: 'image_recipes', taken: false, reason: 'bad schema' } };
+  const refused = collect(notice(await show('main'))).join(' ');
+  assert.match(refused, /image_recipes: bad schema/);
+  assert.doesNotMatch(refused, /dsh-image-gen/);
+
+  // Registered after all: no notice, and the composer has its model again.
+  const { toolProblem: _gone, ...fine } = state;
+  state = fine;
+  assert.equal(notice(await show('main')), undefined);
+  tree = await show('conversation.input.right');
+  assert.ok(findAll(tree, (n) => n.props['data-dsh-images-model-seat'] === 'gpt-image-1')[0]);
+  hooks.runCleanups();
+});
+
 test('the settings drawer shows what is in force, tests the connection, and saves without echoing the key', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();
@@ -2191,4 +2232,48 @@ test('a session-folder copy failure shows under the picture in both the tool car
   const rowWarn = findAll(rowTree, (n) => n.props['data-dsh-images-session-copy-warning'])[0];
   assert.ok(rowWarn);
   assert.match(collect(rowWarn).join(''), /Could not copy 1 of 2 images to the session folder \(dsh-image\/\): file already exists/);
+});
+
+test('pictures that could not be saved, and GIFs kept as their sheet, are named under the rest in the card and the row', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const view = seen.slots.find((s) => s.options.name === 'tool.call.toolview').component;
+  const row = seen.slots.find((s) => s.options.name === 'conversation.chat.node').component;
+  const { zh } = seen.locale.dict;
+  const inChinese = (key, params) => zh[key].replace(/\{(\w+)\}/g, (_, name) => String(params?.[name] ?? ''));
+  const draw = (meta, t) => {
+    const data = { kind: 'tool-result', callId: 'f1', call: { argsRaw: '{"prompt":"p"}' }, content: [], isError: false, meta: { prompt: 'p', model: 'gpt-image-1', ...meta } };
+    hooks.reset();
+    const card = view({ phase: 'result', block: data, t });
+    hooks.reset();
+    return [card, row({ node: { data }, sessionId: 's1', t })];
+  };
+  const warnings = (tree, name) => findAll(tree, (n) => n.props[`data-dsh-images-${name}-warning`]).map((n) => collect(n).join(''));
+
+  for (const tree of draw({ ids: ['a'] })) {
+    assert.deepEqual([warnings(tree, 'failures'), warnings(tree, 'gif-failed')], [[], []]);
+  }
+
+  // Two were drawn and charged for, one arrived: it costs half of the call, not all of it.
+  const partial = { ids: ['a'], media: [{ mediaType: 'image/png', width: 2, height: 3 }], failures: [{ index: 2, error: 'could not download the image (404)' }], cost: { amount: 0.334, currency: 'USD', source: 'list' } };
+  const [card, line] = draw(partial);
+  for (const tree of [card, line]) {
+    assert.deepEqual(warnings(tree, 'failures'), ['1 of 2 images could not be saved: could not download the image (404). The provider may have charged for it all the same.']);
+  }
+  assert.match(collect(card).join(' '), /gpt-image-1 · ≈ \$0\.334/);
+  assert.match(collect(line).join(' '), /gpt-image-1 · 2×3 · ≈ \$0\.167/);
+  for (const tree of draw(partial, inChinese)) {
+    assert.deepEqual(warnings(tree, 'failures'), ['有 1/2 张图片未能保存：could not download the image (404)。供应商可能仍会收费。']);
+  }
+
+  for (const tree of draw({ ids: ['a'], gifErrors: ['interlaced PNG is not supported'] })) {
+    assert.deepEqual(warnings(tree, 'gif-failed'), ['Could not make the GIF, so its sprite sheet was kept as a still picture: interlaced PNG is not supported']);
+  }
+  for (const tree of draw({ ids: ['a', 'b'], gifErrors: ['not a PNG'] })) {
+    assert.deepEqual(warnings(tree, 'gif-failed'), ['Could not make 1 of 2 GIFs, so the sprite sheet was kept as a still picture: not a PNG']);
+  }
+  for (const tree of draw({ ids: ['a'], gifErrors: ['not a PNG'] }, inChinese)) {
+    assert.deepEqual(warnings(tree, 'gif-failed'), ['未能合成 GIF，已把精灵图作为静态图保留：not a PNG']);
+  }
 });

@@ -411,9 +411,13 @@ export async function listModels(target, signal) {
 
 /** Fetch bytes from a URL the provider returned. */
 async function download(url, signal) {
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(`could not download the image (${res.status})`);
-  return new Uint8Array(await res.arrayBuffer());
+  try {
+    const res = await fetch(url, { signal });
+    if (!res.ok) throw new Error(String(res.status));
+    return new Uint8Array(await res.arrayBuffer());
+  } catch (error) {
+    throw new Error(`could not download the image (${error?.message ?? error})`);
+  }
 }
 
 /** The session's own working directory, or '' when this call has none. */
@@ -670,10 +674,12 @@ export async function generate(ctx, settings, store, args, exec, keys, priceOf, 
   const attachments = ctx.get('attachments');
   const sessionId = String(exec?.agent?.session?.id ?? '');
   const sessionDir = settings.saveToSession ? sessionCwdOf(ctx, exec) : '';
-  const images = [];
-  for (const reply of replies) {
+  /** Save one picture of the reply, and describe it. Throws when it cannot be had or saved. */
+  const keep = async (reply) => {
     const drawn = reply.b64 ? new Uint8Array(Buffer.from(reply.b64, 'base64')) : await download(reply.url, signal);
-    const drawnType = sniffMediaType(drawn) ?? 'image/png';
+    const sniffed = sniffMediaType(drawn);
+    if (layout && !sniffed) throw new Error('the sprite sheet came back as something that is not a PNG, JPEG, WebP or GIF image');
+    const drawnType = sniffed ?? 'image/png';
     const id = newId();
     // The attachment is what the model sees: the picture, or for a GIF its sprite
     // sheet (the Harness keeps attachments single-frame, so the sheet shows more).
@@ -688,23 +694,35 @@ export async function generate(ctx, settings, store, args, exec, keys, priceOf, 
     let bytes = drawn;
     let mediaType = drawnType;
     let animation;
-    let sheetFile;
+    let gifError;
     if (layout) {
-      sheetFile = store.pathFor(`${id}-sheet`, extensionOf(drawnType));
-      writeFileSync(sheetFile, drawn);
-      let gif;
       try {
-        gif = await sheetToGif(drawn, drawnType, layout, { delayMs });
+        const gif = await sheetToGif(drawn, drawnType, layout, { delayMs });
+        bytes = gif.bytes;
+        mediaType = 'image/gif';
+        animation = { frames: gif.frames, delayMs: gif.delayMs, grid: `${layout.cols}x${layout.rows}` };
       } catch (error) {
-        throw new Error(`the sprite sheet was drawn (saved at ${sheetFile}) but could not be turned into a GIF: ${error?.message ?? error}`);
+        // The sheet has been paid for: it goes in the gallery as the still picture it is.
+        gifError = error?.message ?? String(error);
       }
-      bytes = gif.bytes;
-      mediaType = 'image/gif';
-      animation = { frames: gif.frames, delayMs: gif.delayMs, grid: `${layout.cols}x${layout.rows}` };
     }
     const ext = extensionOf(mediaType);
     const file = store.pathFor(id, ext);
-    writeFileSync(file, bytes);
+    const sheetFile = animation ? store.pathFor(`${id}-sheet`, extensionOf(drawnType)) : undefined;
+    try {
+      if (sheetFile) writeFileSync(sheetFile, drawn);
+      writeFileSync(file, bytes);
+    } catch (error) {
+      // The gallery only ever removes the files its index names.
+      for (const path of [sheetFile, file]) {
+        try {
+          if (path) rmSync(path, { force: true });
+        } catch {
+          // Not a file this call wrote.
+        }
+      }
+      throw error;
+    }
     const dims = dimensionsOf(bytes);
     const item = {
       id,
@@ -729,14 +747,15 @@ export async function generate(ctx, settings, store, args, exec, keys, priceOf, 
       ...(usage ? { usage } : {}),
     };
     store.add(item);
-    const sessionCopy = settings.saveToSession ? saveSessionCopy(sessionDir, id, ext, bytes) : undefined;
-    images.push({
+    const sessionCopy = settings.saveToSession && !gifError ? saveSessionCopy(sessionDir, id, ext, bytes) : undefined;
+    return {
       id,
       path: file,
       mediaType,
       width: item.width,
       height: item.height,
       ...(animation ? { animation, sheetPath: sheetFile } : {}),
+      ...(gifError ? { gifError } : {}),
       ...(sessionCopy?.path ? { sessionPath: sessionCopy.path } : {}),
       ...(sessionCopy?.error ? { sessionError: sessionCopy.error } : {}),
       ...(ref
@@ -751,12 +770,29 @@ export async function generate(ctx, settings, store, args, exec, keys, priceOf, 
             },
           }
         : {}),
-    });
-  }
-  // A recipe of the user's own that has no cover yet takes its first picture.
-  if (recipe?.origin === 'mine' && images.length > 0) {
+    };
+  };
+  // The provider has drawn, and likely charged for, every picture by now: one that
+  // cannot be saved is reported beside the others, which stay.
+  const images = [];
+  const failures = [];
+  for (const [i, reply] of replies.entries()) {
     try {
-      library.coverMineIfBare(recipe.id, { file: images[0].path, mediaType: images[0].mediaType });
+      images.push(await keep(reply));
+    } catch (error) {
+      if (exec?.signal?.aborted) throw new Error('the image request was cancelled');
+      failures.push({ index: i + 1, error: error?.message ?? String(error) });
+    }
+  }
+  if (images.length === 0) {
+    const what = replies.length === 1 ? `the image, but it could not be saved: ${failures[0].error}` : `${replies.length} images, but none could be saved: ${failuresText(failures)}`;
+    throw new Error(`${target.provider || 'the provider'} drew ${what}. It may already have charged for this call, so ask the user before drawing again.`);
+  }
+  // A recipe of the user's own that has no cover yet takes its first finished picture.
+  const cover = images.find((img) => !img.gifError);
+  if (recipe?.origin === 'mine' && cover) {
+    try {
+      library.coverMineIfBare(recipe.id, { file: cover.path, mediaType: cover.mediaType });
     } catch {
       // The recipe keeps its placeholder.
     }
@@ -767,11 +803,17 @@ export async function generate(ctx, settings, store, args, exec, keys, priceOf, 
     prompt,
     ...(recipe ? { recipe: { ref: recipe.ref, title: pick(recipe.title, 'en'), titles: recipe.title } } : {}),
     ...(inputs.length > 0 ? { inputs: inputs.length } : {}),
-    ...(gifUnverified ? { gifUnverified: true } : {}),
+    ...(gifUnverified && images.some((img) => img.animation) ? { gifUnverified: true } : {}),
     ...(replies[0].revisedPrompt ? { revisedPrompt: replies[0].revisedPrompt } : {}),
     ...(cost ? { cost: { amount: cost.amount, currency: cost.currency, source: cost.source } } : {}),
     images,
+    ...(failures.length > 0 ? { failures } : {}),
   };
+}
+
+/** Which pictures of a call failed and why, as `image 2: …; image 3: …`. */
+function failuresText(failures) {
+  return failures.map((f) => `image ${f.index}: ${f.error}`).join('; ');
 }
 
 /** An object argument, also when a model sent it as a JSON string. */
@@ -796,6 +838,10 @@ export function fmtMoney(amount, currency) {
 /** The model-facing content of one result: a line per image, then the images themselves. */
 export function renderResult(_args, value) {
   const images = Array.isArray(value?.images) ? value.images : [];
+  const failures = Array.isArray(value?.failures) ? value.failures : [];
+  const total = images.length + failures.length;
+  // A picture keeps its place in the reply, so its number is never that of one that failed.
+  const places = Array.from({ length: total }, (_, i) => i + 1).filter((n) => !failures.some((f) => f.index === n));
   const lines = images.map((img, i) => {
     const dims = img.width && img.height ? `${img.width}×${img.height}` : 'unknown size';
     const anim = img.animation ? ` animated, ${img.animation.frames} frames at ${img.animation.delayMs}ms, looping` : '';
@@ -805,7 +851,7 @@ export function renderResult(_args, value) {
         ? `; could not copy to the session folder (${img.sessionError})`
         : '';
     const sheet = img.sheetPath ? `; its sprite sheet is at ${img.sheetPath}${img.image ? ' and is the picture attached below' : ''}` : '';
-    return `${images.length > 1 ? `Image ${i + 1}: ` : ''}id ${img.id}, ${dims} ${img.mediaType}${anim}, saved at ${img.path}${copy}${sheet}`;
+    return `${total > 1 ? `Image ${places[i]}: ` : ''}id ${img.id}, ${dims} ${img.mediaType}${anim}, saved at ${img.path}${copy}${sheet}`;
   });
   const spent = value?.cost ? ` (≈ ${fmtMoney(value.cost.amount, value.cost.currency)})` : '';
   const animated = images.length > 0 && images.every((img) => img.animation);
@@ -822,7 +868,15 @@ export function renderResult(_args, value) {
     copyFailures.length > 0
       ? `\nNote: copying to the session folder (${SESSION_IMAGE_DIR}/) failed for ${copyFailures.length === images.length ? (images.length === 1 ? 'this image' : 'these images') : `${copyFailures.length} of ${images.length} images`}; tell the user briefly.`
       : '';
-  const blocks = [{ type: 'text', text: [head, ...lines].join('\n') + revised + unverified + copyNote }];
+  const failureNote =
+    failures.length > 0
+      ? `\nNote: ${failures.length} of the ${total} images the provider returned could not be saved (${failuresText(failures)}). The provider may already have charged for all of them, and the rest are saved, so do not draw the whole set again. Tell the user briefly, and ask before drawing a replacement.`
+      : '';
+  const sheetNotes = images
+    .filter((img) => img.gifError)
+    .map((img) => `\nNote: the sprite sheet of this animation was drawn but could not be turned into a GIF (${img.gifError}); the sheet was kept as a still picture instead (id ${img.id}). Tell the user briefly, and ask before drawing it again, which would cost another image.`)
+    .join('');
+  const blocks = [{ type: 'text', text: [head, ...lines].join('\n') + revised + unverified + copyNote + failureNote + sheetNotes }];
   for (const img of images) {
     if (img.image) blocks.push({ type: 'image', attachment: img.image });
   }
@@ -891,6 +945,7 @@ export function buildTool(ctx, runtime, store, keys, priceOf, catalog, library) 
                 sheetPath: { type: 'string' },
                 sessionPath: { type: 'string' },
                 sessionError: { type: 'string' },
+                gifError: { type: 'string' },
                 animation: {
                   type: 'object',
                   additionalProperties: false,
@@ -900,11 +955,21 @@ export function buildTool(ctx, runtime, store, keys, priceOf, catalog, library) 
               },
             },
           },
+          // Pictures the provider returned that could not be saved, by their place in the reply.
+          failures: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: { index: { type: 'integer', required: true }, error: { type: 'string', required: true } },
+            },
+          },
         },
       },
       render: renderResult,
       presentationMeta: (_args, value) => {
         const sessionCopyErrors = (value?.images ?? []).map((img) => img.sessionError).filter((e) => typeof e === 'string' && e !== '');
+        const gifErrors = (value?.images ?? []).map((img) => img.gifError).filter((e) => typeof e === 'string' && e !== '');
         return {
           ids: (value?.images ?? []).map((img) => img.id),
           // What the gallery file is, since the attachment may be a still or a sprite sheet.
@@ -914,6 +979,8 @@ export function buildTool(ctx, runtime, store, keys, priceOf, catalog, library) 
           ...(value?.recipe ? { recipe: { ref: value.recipe.ref, title: value.recipe.titles ?? value.recipe.title } } : {}),
           ...(value?.gifUnverified ? { gifUnverified: true } : {}),
           ...(sessionCopyErrors.length > 0 ? { sessionCopyErrors } : {}),
+          ...(gifErrors.length > 0 ? { gifErrors } : {}),
+          ...(value?.failures?.length > 0 ? { failures: value.failures } : {}),
           ...(value?.cost ? { cost: value.cost } : {}),
         };
       },
@@ -1052,7 +1119,7 @@ export function apply(ctx, config) {
       return {};
     }
   };
-  const runtime = { enabled: base.enabled, saved: readJson(settingsFile), settings: base };
+  const runtime = { enabled: base.enabled, saved: readJson(settingsFile), settings: base, toolProblem: null };
   runtime.settings = mergeSettings(base, runtime.saved);
   if (typeof readJson(enabledFile).enabled === 'boolean') runtime.enabled = readJson(enabledFile).enabled;
   // Per-image prices the provider stated for its models, from the last model listing.
@@ -1068,14 +1135,42 @@ export function apply(ctx, config) {
   const library = createLibrary({ dir, builtinDir: BUILTIN_DIR, store });
 
   let disposeTool = null;
+  /**
+   * Offer both tools, or neither: the registry refuses a name another plugin holds.
+   * That must not take the gallery, the recipes and `/images` down with it, so the
+   * refusal is kept in `runtime.toolProblem` for the panel and the command to say.
+   */
   function mountTool() {
     if (disposeTool !== null || !runtime.enabled || typeof ctx.tools?.register !== 'function') return;
-    const disposers = [ctx.tools.register(buildTool(ctx, runtime, store, keys, priceOf, catalog, library)), ctx.tools.register(buildRecipesTool(library, store))];
-    disposeTool = () => {
-      for (const dispose of disposers) if (typeof dispose === 'function') dispose();
+    runtime.toolProblem = null;
+    const disposers = [];
+    const dispose = () => {
+      for (const fn of disposers) if (typeof fn === 'function') fn();
     };
+    const tools = [
+      [TOOL_NAME, buildTool(ctx, runtime, store, keys, priceOf, catalog, library)],
+      [RECIPES_TOOL, buildRecipesTool(library, store)],
+    ];
+    for (const [tool, definition] of tools) {
+      try {
+        disposers.push(ctx.tools.register(definition));
+      } catch (error) {
+        dispose();
+        const reason = error?.message ?? String(error);
+        runtime.toolProblem = { tool, taken: /already registered/i.test(reason), reason };
+        return;
+      }
+    }
+    disposeTool = dispose;
+  }
+  /** Why the model has no tool though images is on, and what to do about it. */
+  function toolProblemText() {
+    const { tool, taken, reason } = runtime.toolProblem;
+    if (!taken) return `images is on, but Harness refused the tool ${tool}, so the model cannot call ${TOOL_NAME}: ${reason}`;
+    return `images is on, but another plugin already offers a tool named ${tool}, so the model does not get this plugin's ${TOOL_NAME}. To use this one, disable the other plugin, then run /images on again. To use the other one, run /images off.`;
   }
   function unmountTool() {
+    runtime.toolProblem = null;
     if (disposeTool === null) return;
     disposeTool();
     disposeTool = null;
@@ -1105,16 +1200,16 @@ export function apply(ctx, config) {
             }
             if (runtime.enabled) mountTool();
             else unmountTool();
-            const now = runtime.enabled
-              ? `images is on: the model can call ${TOOL_NAME}${runtime.settings.model ? ` (${runtime.settings.model})` : ' once a model is configured'}.`
-              : `images is off: ${TOOL_NAME} is no longer offered to the model.`;
+            const now = runtime.toolProblem
+              ? toolProblemText()
+              : runtime.enabled
+                ? `images is on: the model can call ${TOOL_NAME}${runtime.settings.model ? ` (${runtime.settings.model})` : ' once a model is configured'}.`
+                : `images is off: ${TOOL_NAME} is no longer offered to the model.`;
             return { kind: 'success', text: now + unsaved };
           }
           const n = store.size();
-          return {
-            kind: 'success',
-            text: n === 0 ? 'No images yet. Ask the model to draw something.' : `${n} image${n > 1 ? 's' : ''} in the gallery. Open the Images panel from the sidebar.`,
-          };
+          const count = n === 0 ? 'No images yet. Ask the model to draw something.' : `${n} image${n > 1 ? 's' : ''} in the gallery. Open the Images panel from the sidebar.`;
+          return { kind: 'success', text: runtime.toolProblem ? `${count}\n${toolProblemText()}` : count };
         },
       }),
     );
@@ -1134,6 +1229,8 @@ export function apply(ctx, config) {
             const unsaved = store.unsaved();
             return {
               enabled: runtime.enabled,
+              // On, but the registry refused the tools: `{tool, taken, reason}`.
+              ...(runtime.toolProblem ? { toolProblem: runtime.toolProblem } : {}),
               model: runtime.settings.model,
               // The profile patch's model, which an emptied Model field falls back to.
               defaultModel: base.model,

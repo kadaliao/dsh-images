@@ -69,6 +69,12 @@ provider draws, a shimmering placeholder sits in the turn's process fold with th
 When the picture arrives it is shown as a row of the conversation, above the model's reply, so it
 stays visible after the fold closes. Several images (`n` up to 4) sit side by side.
 
+The images of one call are saved one by one. When one cannot be downloaded or saved, the others are
+still shown and kept in the gallery, and a line under them says how many are missing and why. The
+tool result tells the model which ones failed and why, that the provider may already have charged for
+all of them, not to draw the whole set again, and to ask you before drawing a replacement. The call
+fails only when none could be saved, and then also says it may have been charged.
+
 Hover an image for its controls: **download** and a **⋯ menu** (download, copy the image, copy the prompt); a right-click on the image offers the same. Click
 it to enlarge. In the viewer, the mouse wheel (or a trackpad pinch) zooms around the pointer, from 50% to 1000%; the `−` / `+` buttons in the top bar zoom in steps, and clicking the percentage between them fits the picture back to the screen. Drag a zoomed picture to pan, double-click to toggle 2×. The prompt sits in a panel on the right with a **Copy** button; fold it away and it stays folded. A right-click on the picture copies it to the clipboard, downloads it or copies the prompt. Keys: `+` `-` zoom, `0` fits, `I` shows or hides the prompt, `←` `→` step between the images of that call, `Esc` closes.
 
@@ -110,6 +116,15 @@ download saves. The Harness keeps attachments single-frame, so the model is give
 as its picture instead; the sheet is also kept beside the GIF (`<id>-sheet.png`) and removed with it.
 Motion is as smooth as the model keeps the frames consistent: simple, repeating motion (running,
 waving, bouncing, spinning) works best.
+
+When the sheet was drawn but no GIF can be made from it (the provider returned an interlaced PNG, say,
+or another format while the Harness has no `sharp`), the sheet stays in the conversation and the
+gallery as a still picture: it can be downloaded, removed, or used as an input image like any other. A
+line under it says why, and the tool result gives the model the reason and the picture's id, and tells
+it to ask you before drawing again. It is not copied to the session folder and does not become a
+recipe's cover. A reply that is not an image at all is not kept, and counts as a failed picture.
+A sheet can have at most 16777216 pixels (as many as 4096×4096), and a PNG at most 8192 px a side; a
+larger one is likewise kept as a still picture only.
 
 OpenAI's **gpt-image** models (`gpt-image-1.5`, `gpt-image-2`, `gpt-image-2.5-*`, `gpt-image-2.6-*`, …,
 with or without a gateway prefix) are known to draw a sheet that lines up. With any other model the GIF is still made, but the result and the
@@ -305,7 +320,7 @@ drawer.
 | `editTransport` | `auto` | How input images travel: `auto` follows the provider, `edits` pins the multipart edit, `inline` pins the images inside the generation body (Agnes). |
 | `pricePerImage` / `currency` | — / `USD` | A flat price for a model the plugin cannot price itself. |
 | `priceCatalog` | LiteLLM | The fallback price list: `false` for none, or the URL of another file in LiteLLM's format. |
-| `enabled` | `true` | `false` keeps the gallery but offers no tool to the model; `/images on` and `/images off` flip it at runtime. |
+| `enabled` | `true` | `false` keeps the gallery but offers no tool to the model; `/images on` and `/images off` flip it at runtime, and that choice is saved, outlives a restart and wins over the value here. |
 | `timeoutMs` | `180000` | How long one request may take. |
 | `workdir` | `~/.dsh/images/workspace` | The folder of the Images workspace, where a recipe's conversation starts. |
 | `saveToSession` | `false` | When `true`, also saves a copy of each finished picture to `<session working directory>/dsh-image/<id>.<ext>`; the drawer's value takes precedence. |
@@ -355,6 +370,10 @@ refreshes it once a week. A model id is looked up without its routing prefix
 preferred over a reseller's. Nothing about you or your prompts is sent; set `priceCatalog: false`
 to skip it.
 
+When some pictures of a call could not be saved, the call's cost still counts every picture the
+provider returned, and the line under each picture shows one picture's share. The gallery adds up only
+the pictures it has.
+
 A model none of these cover shows no cost. Estimates are in the vendor's list currency; a gateway
 that bills differently (a subscription, a markup) will differ.
 
@@ -374,6 +393,14 @@ that bills differently (a subscription, a markup) will differ.
 - **The model does not draw and describes the image in words instead** — check `/images` says the
   tool is on, and that the plugin is enabled in **Plugins → Installed**. A model that was mid-turn
   when the plugin loaded sees the tool on its next turn.
+- **Installed together with another plugin that offers `generate_image`, such as dsh-image-gen** —
+  Harness refuses two tools of the same name, so only one plugin can offer it, and the one that
+  loads second cannot register. When that is this plugin, it offers neither of its tools; the
+  gallery still works, the top of the Images panel says why, and the composer's image model button
+  is hidden. When it is dsh-image-gen, that whole plugin fails to load. Pick one:
+  - The other plugin: run `/images off`, then restart Harness. This plugin no longer takes
+    `generate_image` and `image_recipes`, and the gallery stays.
+  - This plugin: disable the other one first, then run `/images on`.
 - **The picture is not in the conversation after a page refresh** — the row is drawn by the Web
   Client half; refresh once more after installing or updating.
 - **Something was not saved or not removed, or a notice above the gallery says its latest changes are

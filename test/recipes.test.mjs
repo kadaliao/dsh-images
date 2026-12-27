@@ -3,11 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { deflateSync } from 'node:zlib';
 
 import { CODE_PREFIX, decodeRecipe, encodeRecipe, findCode, normalizeCategories, normalizeRecipe, parseRecipeText, pick, PNG_KEYWORD, pngText, recipeFromImage, recipeInPng, renderPrompt, searchRecipes, shareText, slotsOf, withPngText } from '../lib/recipes.mjs';
 import { COMMUNITY_MIRROR, COMMUNITY_URL, canonicalSource, createLibrary, parseRef, recipesFromIssues, repoSource, sourceKey } from '../lib/library.mjs';
 import { repoSubmitUrl } from '../index.js';
-import { PNG_2x3, sheetPng } from './fixtures.mjs';
+import { PNG_2x3, pngChunk, sheetPng } from './fixtures.mjs';
 
 const FIGURINE = {
   id: 'desk-figurine',
@@ -122,6 +123,42 @@ test('a PNG carries its recipe in a text chunk, and still decodes as the same pi
   assert.equal(recipeInPng(png), null);
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
   assert.equal(withPngText(jpeg, PNG_KEYWORD, 'x'), jpeg);
+});
+
+const KB = 1024;
+const compressedText = {
+  zTXt: (keyword, text) => pngChunk('zTXt', Buffer.concat([Buffer.from(keyword, 'latin1'), Buffer.from([0, 0]), deflateSync(Buffer.from(text, 'latin1'))])),
+  iTXt: (keyword, text) => pngChunk('iTXt', Buffer.concat([Buffer.from(keyword, 'latin1'), Buffer.from([0, 1, 0, 0, 0]), deflateSync(Buffer.from(text, 'utf8'))])),
+};
+/** The PNG with more chunks before its IEND, which is the last 12 bytes. */
+const pngWith = (png, ...chunks) => Buffer.concat([png.subarray(0, -12), ...chunks, png.subarray(-12)]);
+
+for (const [type, chunk] of Object.entries(compressedText)) {
+  test(`a compressed ${type} chunk is read, and skipped when it unpacks past the limit`, async () => {
+    const png = await sheetPng(2, 2);
+    const r = normalizeRecipe(FIGURINE);
+    const code = encodeRecipe(r);
+    assert.equal(recipeInPng(pngWith(png, chunk(PNG_KEYWORD, code))).prompt, r.prompt);
+    assert.equal(recipeInPng(pngWith(png, chunk(PNG_KEYWORD, code + ' '.repeat(300 * KB)))), null);
+    const text = pngText(pngWith(png, chunk('Comment', ' '.repeat(8 * KB * KB)), chunk('Title', 'cat')));
+    assert.deepEqual([...text], [['Title', 'cat']]);
+  });
+}
+
+test('the compressed text of a PNG shares one allowance, and only the recipe\'s own chunks use it', async () => {
+  const png = await sheetPng(2, 2);
+  const { zTXt } = compressedText;
+  const r = normalizeRecipe(FIGURINE);
+  const recipe = zTXt(PNG_KEYWORD, encodeRecipe(r));
+  const oversized = zTXt(PNG_KEYWORD, ' '.repeat(300 * KB));
+  // Text under other keywords does not keep the recipe from being read.
+  const others = Array.from({ length: 10 }, (_, i) => zTXt(`Comment${i}`, ' '.repeat(200 * KB)));
+  assert.equal(recipeInPng(pngWith(png, ...others, recipe)).prompt, r.prompt);
+  assert.equal(pngText(pngWith(png, ...others)).size, 5);
+  // A chunk past the limit counts for what it could have unpacked to, and an empty one for a little.
+  assert.equal(recipeInPng(pngWith(png, ...Array(3).fill(oversized), recipe)).prompt, r.prompt);
+  assert.equal(recipeInPng(pngWith(png, ...Array(4).fill(oversized), recipe)), null);
+  assert.equal(recipeInPng(pngWith(png, ...Array(1000).fill(zTXt(PNG_KEYWORD, '')), recipe)), null);
 });
 
 test('a gallery picture stands for its own recipe, braces and all', () => {
