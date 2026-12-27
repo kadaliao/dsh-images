@@ -2008,6 +2008,141 @@ test('the settings drawer saves only what was changed, and gives an overridden f
   await d.save();
 });
 
+test('settings that were not saved keep the drawer open as typed, and say why', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const info = {
+    values: { provider: '', baseURL: '', model: 'gpt-image-1', size: '1024x1024', quality: '', pricePerImage: 0, currency: 'USD', saveToSession: false },
+    defaults: { model: 'gpt-image-1' },
+    overrides: [],
+    effective: { provider: 'magpie', baseURL: 'http://127.0.0.1:3425/v1', model: 'gpt-image-1', keySource: 'provider', keyHint: '····test' },
+    problem: '',
+    storedKey: null,
+    providers: [],
+    sessionProvider: 'magpie',
+    stats: { total: 0, totals: {}, byModel: {} },
+  };
+  const posts = [];
+  let answer;
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(init.body));
+      return answer();
+    }
+    if (path === '/__dsh_images/settings') return { ok: true, json: async () => info };
+    if (path.startsWith('/__dsh_images/state')) return { ok: true, json: async () => ({ total: 0, totals: {} }) };
+    return { ok: true, json: async () => ({ items: [], hasMore: false, total: 0 }) };
+  };
+  hooks.reset();
+  panel({});
+  await flush();
+  const render = () => {
+    hooks.rewind();
+    return panel({});
+  };
+  findAll(render(), (n) => n.props['data-dsh-images-settings-button'])[0].props.onClick();
+  render();
+  await flush();
+  await flush();
+  const field = (key) => findAll(render(), (n) => n.props['data-dsh-images-field'] === key)[0];
+  const error = () => {
+    const box = findAll(render(), (n) => n.props['data-dsh-images-save-error'])[0];
+    if (box) assert.equal(box.props.role, 'alert');
+    return box ? collect(box).join('') : null;
+  };
+  const save = async (reply) => {
+    answer = reply;
+    findAll(render(), (n) => n.props['data-dsh-images-save'])[0].props.onClick();
+    assert.equal(error(), null, 'a new try clears the last error');
+    await flush();
+    assert.equal(findAll(render(), (n) => n.props['data-dsh-images-save'])[0]?.props.disabled ?? false, false);
+  };
+  field('currency').props.onChange({ target: { value: 'CNY' } });
+  field('apiKey').props.onChange({ target: { value: 'sk-typed' } });
+
+  await save(async () => ({ ok: true, json: async () => ({ ok: false, reason: 'EISDIR' }) }));
+  assert.equal(error(), 'Nothing was saved: EISDIR.', 'a code without words of its own shows as it is');
+  await save(async () => ({ ok: true, json: async () => ({ ok: false, reason: 'ENOSPC' }) }));
+  assert.equal(error(), 'Nothing was saved: the disk is full (ENOSPC).');
+  assert.deepEqual([field('currency').props.value, field('apiKey').props.value], ['CNY', 'sk-typed']);
+  await save(async () => ({ ok: false, json: async () => null }));
+  assert.match(error(), /^No answer from Harness/);
+  await save(async () => {
+    throw new TypeError('Failed to fetch');
+  });
+  assert.match(error(), /^No answer from Harness/);
+
+  // The key alone failed: what was saved is not sent again, the typed key is.
+  await save(async () => ({ ok: true, json: async () => ({ ...info, values: { ...info.values, currency: 'CNY' }, overrides: ['currency'], ok: false, settingsSaved: true, reason: 'refused' }) }));
+  assert.equal(error(), 'The API key was not changed: the Harness credential store refused it. The other settings are saved.');
+  assert.deepEqual([field('currency').props.value, field('apiKey').props.value], ['CNY', 'sk-typed']);
+
+  await save(async () => ({ ok: true, json: async () => ({ ok: true, ...info }) }));
+  assert.equal(findAll(render(), (n) => n.props['data-dsh-images-drawer']).length, 0);
+  assert.match(collect(render()).join(' '), /Settings saved/);
+  const all = { currency: 'CNY', apiKey: 'sk-typed' };
+  assert.deepEqual(posts, [all, all, all, all, all, { apiKey: 'sk-typed' }]);
+});
+
+test('a picture that could not be removed comes back to its place; an index that cannot be written shows above the gallery', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const items = ['c', 'b', 'a'].map((id, i) => ({ id, url: `/__dsh_images/file/${id}`, mediaType: 'image/png', width: 1, height: 1, prompt: id, model: 'm', createdAt: 1000 - i }));
+  let answer;
+  let unsaved = { unsaved: 'ENOSPC' };
+  globalThis.fetch = async (url, init) => {
+    if (init?.method === 'POST') return answer();
+    if (String(url).startsWith('/__dsh_images/state')) return { ok: true, json: async () => ({ total: 3, totals: {}, ...unsaved }) };
+    return { ok: true, json: async () => ({ items, hasMore: false, total: 3 }) };
+  };
+  const render = () => {
+    hooks.rewind();
+    return panel({});
+  };
+  const shown = () => findAll(render(), (n) => n.props['data-dsh-images-tile']).map((n) => n.props['data-dsh-images-tile']);
+  const toast = () => findAll(render(), (n) => n.props['data-dsh-images-toast']).map((n) => collect(n).join(''))[0];
+  const removeB = async (reply) => {
+    answer = reply;
+    const ev = { stopPropagation() {}, currentTarget: { getBoundingClientRect: () => ({ right: 240, top: 80, bottom: 108 }) } };
+    const tile = findAll(render(), (n) => n.props['data-dsh-images-tile'] === 'b')[0];
+    findAll(tile, (n) => n.props['aria-label'] === 'More')[0].props.onClick(ev);
+    const menu = findAll(render(), (n) => n.props['data-dsh-images-context-menu'])[0];
+    findAll(menu, (n) => n.props.role === 'menuitem').at(-1).props.onClick(ev);
+    assert.deepEqual(shown(), ['c', 'a'], 'gone at once');
+    await flush();
+  };
+  hooks.reset();
+  panel({});
+  await flush();
+  const banner = () => findAll(render(), (n) => n.props['data-dsh-images-unsaved']).map((n) => collect(n).join(''))[0];
+  assert.match(banner(), /not saved: the disk is full \(ENOSPC\)\. Images keeps trying/);
+
+  await removeB(async () => ({ ok: true, json: async () => ({ ok: false, reason: 'ENOSPC' }) }));
+  assert.deepEqual(shown(), ['c', 'b', 'a']);
+  assert.match(collect(render()).join(' '), /3 images/);
+  assert.equal(toast(), 'Not removed: the disk is full (ENOSPC).');
+  await removeB(async () => {
+    throw new TypeError('Failed to fetch');
+  });
+  assert.deepEqual(shown(), ['c', 'b', 'a']);
+  assert.equal(toast(), 'That did not work. Try again.');
+
+  // Another window removed it first: it is gone, as asked.
+  await removeB(async () => ({ ok: true, json: async () => ({ ok: false, gone: true }) }));
+  assert.deepEqual(shown(), ['c', 'a']);
+
+  // Written after all: the notice goes with the next refresh.
+  unsaved = {};
+  findAll(render(), (n) => n.type === 'button' && collect(n).join('') === 'Refresh')[0].props.onClick();
+  await flush();
+  assert.equal(banner(), undefined);
+});
+
 test('a session-folder copy failure shows under the picture in both the tool card and the result row', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();

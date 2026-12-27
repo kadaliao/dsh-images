@@ -376,6 +376,16 @@ that bills differently (a subscription, a markup) will differ.
   when the plugin loaded sees the tool on its next turn.
 - **The picture is not in the conversation after a page refresh** — the row is drawn by the Web
   Client half; refresh once more after installing or updating.
+- **Something was not saved or not removed, or a notice above the gallery says its latest changes are
+  not saved** — `~/.dsh/cache/images/` cannot be written. The message gives the system's reason: the
+  disk is full (`ENOSPC`), no permission (`EACCES`, `EPERM`), a read-only disk (`EROFS`), and so on.
+  When settings are not saved, the drawer stays open with what you typed, and the previous settings
+  and key stay in force; when only the key could not be changed, it says so and the rest is saved. A
+  picture that could not be removed goes back in its place, file included. Pictures are still drawn
+  while the gallery's index cannot be written: the plugin keeps trying, and if Harness restarts
+  before it succeeds, the new ones are missing from the gallery (their files are still in `files/`).
+  An `/images on` or `/images off` that could not be saved lasts until that restart. Free some space
+  or fix the permissions, then try again.
 - **The Images panel is empty though pictures were made** — the gallery lives under
   `~/.dsh/cache/images/`; it is per DSH home, so a different `DSH_HOME` has a different gallery.
   The gallery's index, `index.json`, may also be damaged and unreadable. The plugin does not write
