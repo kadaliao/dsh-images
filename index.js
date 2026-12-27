@@ -1112,7 +1112,7 @@ export function apply(ctx, config) {
       return {};
     }
   };
-  const runtime = { enabled: base.enabled, saved: readJson(settingsFile), settings: base };
+  const runtime = { enabled: base.enabled, saved: readJson(settingsFile), settings: base, toolProblem: null };
   runtime.settings = mergeSettings(base, runtime.saved);
   if (typeof readJson(enabledFile).enabled === 'boolean') runtime.enabled = readJson(enabledFile).enabled;
   // Per-image prices the provider stated for its models, from the last model listing.
@@ -1128,14 +1128,42 @@ export function apply(ctx, config) {
   const library = createLibrary({ dir, builtinDir: BUILTIN_DIR, store });
 
   let disposeTool = null;
+  /**
+   * Offer both tools, or neither: the registry refuses a name another plugin holds.
+   * That must not take the gallery, the recipes and `/images` down with it, so the
+   * refusal is kept in `runtime.toolProblem` for the panel and the command to say.
+   */
   function mountTool() {
     if (disposeTool !== null || !runtime.enabled || typeof ctx.tools?.register !== 'function') return;
-    const disposers = [ctx.tools.register(buildTool(ctx, runtime, store, keys, priceOf, catalog, library)), ctx.tools.register(buildRecipesTool(library, store))];
-    disposeTool = () => {
-      for (const dispose of disposers) if (typeof dispose === 'function') dispose();
+    runtime.toolProblem = null;
+    const disposers = [];
+    const dispose = () => {
+      for (const fn of disposers) if (typeof fn === 'function') fn();
     };
+    const tools = [
+      [TOOL_NAME, buildTool(ctx, runtime, store, keys, priceOf, catalog, library)],
+      [RECIPES_TOOL, buildRecipesTool(library, store)],
+    ];
+    for (const [tool, definition] of tools) {
+      try {
+        disposers.push(ctx.tools.register(definition));
+      } catch (error) {
+        dispose();
+        const reason = error?.message ?? String(error);
+        runtime.toolProblem = { tool, taken: /already registered/i.test(reason), reason };
+        return;
+      }
+    }
+    disposeTool = dispose;
+  }
+  /** Why the model has no tool though images is on, and what to do about it. */
+  function toolProblemText() {
+    const { tool, taken, reason } = runtime.toolProblem;
+    if (!taken) return `images is on, but Harness refused the tool ${tool}, so the model cannot call ${TOOL_NAME}: ${reason}`;
+    return `images is on, but another plugin already offers a tool named ${tool}, so the model does not get this plugin's ${TOOL_NAME}. To use this one, disable the other plugin, then run /images on again. To use the other one, run /images off.`;
   }
   function unmountTool() {
+    runtime.toolProblem = null;
     if (disposeTool === null) return;
     disposeTool();
     disposeTool = null;
@@ -1164,6 +1192,7 @@ export function apply(ctx, config) {
             }
             if (runtime.enabled) mountTool();
             else unmountTool();
+            if (runtime.toolProblem) return { kind: 'success', text: toolProblemText() };
             return {
               kind: 'success',
               text: runtime.enabled
@@ -1172,10 +1201,8 @@ export function apply(ctx, config) {
             };
           }
           const n = store.size();
-          return {
-            kind: 'success',
-            text: n === 0 ? 'No images yet. Ask the model to draw something.' : `${n} image${n > 1 ? 's' : ''} in the gallery. Open the Images panel from the sidebar.`,
-          };
+          const count = n === 0 ? 'No images yet. Ask the model to draw something.' : `${n} image${n > 1 ? 's' : ''} in the gallery. Open the Images panel from the sidebar.`;
+          return { kind: 'success', text: runtime.toolProblem ? `${count}\n${toolProblemText()}` : count };
         },
       }),
     );
@@ -1194,6 +1221,8 @@ export function apply(ctx, config) {
             const items = store.list({ limit: 100_000 }).items;
             return {
               enabled: runtime.enabled,
+              // On, but the registry refused the tools: `{tool, taken, reason}`.
+              ...(runtime.toolProblem ? { toolProblem: runtime.toolProblem } : {}),
               model: runtime.settings.model,
               // The profile patch's model, which an emptied Model field falls back to.
               defaultModel: base.model,

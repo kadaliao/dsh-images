@@ -320,7 +320,7 @@ drawer.
 | `editTransport` | `auto` | How input images travel: `auto` follows the provider, `edits` pins the multipart edit, `inline` pins the images inside the generation body (Agnes). |
 | `pricePerImage` / `currency` | — / `USD` | A flat price for a model the plugin cannot price itself. |
 | `priceCatalog` | LiteLLM | The fallback price list: `false` for none, or the URL of another file in LiteLLM's format. |
-| `enabled` | `true` | `false` keeps the gallery but offers no tool to the model; `/images on` and `/images off` flip it at runtime. |
+| `enabled` | `true` | `false` keeps the gallery but offers no tool to the model; `/images on` and `/images off` flip it at runtime, and that choice is saved, outlives a restart and wins over the value here. |
 | `timeoutMs` | `180000` | How long one request may take. |
 | `workdir` | `~/.dsh/images/workspace` | The folder of the Images workspace, where a recipe's conversation starts. |
 | `saveToSession` | `false` | When `true`, also saves a copy of each finished picture to `<session working directory>/dsh-image/<id>.<ext>`; the drawer's value takes precedence. |
@@ -393,6 +393,14 @@ that bills differently (a subscription, a markup) will differ.
 - **The model does not draw and describes the image in words instead** — check `/images` says the
   tool is on, and that the plugin is enabled in **Plugins → Installed**. A model that was mid-turn
   when the plugin loaded sees the tool on its next turn.
+- **Installed together with another plugin that offers `generate_image`, such as dsh-image-gen** —
+  Harness refuses two tools of the same name, so only one plugin can offer it, and the one that
+  loads second cannot register. When that is this plugin, it offers neither of its tools; the
+  gallery still works, the top of the Images panel says why, and the composer's image model button
+  is hidden. When it is dsh-image-gen, that whole plugin fails to load. Pick one:
+  - The other plugin: run `/images off`, then restart Harness. This plugin no longer takes
+    `generate_image` and `image_recipes`, and the gallery stays.
+  - This plugin: disable the other one first, then run `/images on`.
 - **The picture is not in the conversation after a page refresh** — the row is drawn by the Web
   Client half; refresh once more after installing or updating.
 - **The Images panel is empty though pictures were made** — the gallery lives under
