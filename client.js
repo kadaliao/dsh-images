@@ -70,6 +70,13 @@ window.__ModuleLoader__.load({
         body: JSON.stringify(body ?? {}),
       }).then((r) => (r.ok ? r.json() : null));
 
+    /** Why the Host could not write something, from the code it answers with. */
+    function whyText(t, code) {
+      const key = { ENOSPC: 'whyDiskFull', EDQUOT: 'whyDiskFull', EROFS: 'whyReadOnly', EACCES: 'whyNoPermission', EPERM: 'whyNoPermission', refused: 'whyRefused', unknown: 'whyUnknown' }[code];
+      if (!key) return code;
+      return code.startsWith('E') ? `${t(key)} (${code})` : t(key);
+    }
+
     const fileUrl = (id) => `${FILE_ROUTE}${encodeURIComponent(id)}`;
     const ext = (mediaType) => ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }[mediaType] ?? 'png');
 
@@ -1120,6 +1127,7 @@ window.__ModuleLoader__.load({
       const [failed, setFailed] = useState(false);
       const [loadingMore, setLoadingMore] = useState(false);
       const [totals, setTotals] = useState({});
+      const [unsaved, setUnsaved] = useState(''); // why the Host cannot write the gallery's index
       // {tool, taken, reason} while images is on but the registry refused its tools.
       const [toolProblem, setToolProblem] = useState(null);
       // Open with the drawer when the composer's model menu asked for it.
@@ -1176,6 +1184,7 @@ window.__ModuleLoader__.load({
                 if (!alive.current || !st) return;
                 if (st.totals) setTotals(st.totals);
                 setToolProblem(st.toolProblem ?? null);
+                setUnsaved(st.unsaved ?? '');
               })
               .catch(() => {});
             const fresh = body.items.map(decorate);
@@ -1350,7 +1359,17 @@ window.__ModuleLoader__.load({
         setItems((list) => (list ?? []).filter((i) => i.id !== item.id));
         setTotal((n) => Math.max(0, n - 1));
         if (box.at >= 0) box.close();
-        void postJson(DELETE_ROUTE, { id: item.id }).catch(() => {});
+        postJson(DELETE_ROUTE, { id: item.id })
+          .catch(() => null)
+          .then((res) => {
+            if (res?.ok || res?.gone || !alive.current) return;
+            // Still in the gallery: back in its place, unless a refresh has already put it there.
+            if (!(itemsRef.current ?? []).some((i) => i.id === item.id)) {
+              setItems((list) => [...(list ?? []), item].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)));
+              setTotal((n) => n + 1);
+            }
+            setToast(res?.reason ? t('removeFailed', { reason: whyText(t, res.reason) }) : t('actionFailed'));
+          });
       };
 
       const header = h(
@@ -1467,6 +1486,7 @@ window.__ModuleLoader__.load({
           style: { position: 'relative', height: '100%', width: '100%', overflowY: 'auto', background: C.base, color: C.primary, fontSize: FONT, boxSizing: 'border-box' },
         },
         header,
+        unsaved && tab === 'gallery' ? h('div', { role: 'status', 'data-dsh-images-unsaved': true, style: { ...alertStyle, margin: '14px 24px 0' } }, t('galleryUnsaved', { reason: whyText(t, unsaved) })) : null,
         // The plugin list shows the plugin as running, so this is where the person learns of it.
         toolProblem
           ? h(
@@ -1618,6 +1638,15 @@ window.__ModuleLoader__.load({
       boxSizing: 'border-box',
     };
     const hintStyle = { fontSize: 11.5, color: C.faint, lineHeight: 1.5 };
+    const alertStyle = {
+      fontSize: 12.5,
+      color: C.error,
+      background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #f25a5a) 10%, transparent)',
+      border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #f25a5a) 30%, transparent)',
+      borderRadius: 9,
+      padding: '8px 11px',
+      lineHeight: 1.5,
+    };
     const sectionTitle = (text) => h('div', { style: { fontSize: 11, letterSpacing: 1.2, textTransform: 'uppercase', color: C.faint, fontWeight: 600, marginTop: 6 } }, text);
 
     /**
@@ -1966,6 +1995,7 @@ window.__ModuleLoader__.load({
       const [catalog, setCatalog] = useState(null); // {status, names}
       const [catalogTick, setCatalogTick] = useState(0);
       const [saving, setSaving] = useState(false);
+      const [saveError, setSaveError] = useState('');
       const alive = useRef(true);
       const previewTimer = useRef(null);
 
@@ -2090,6 +2120,7 @@ window.__ModuleLoader__.load({
 
       const save = () => {
         setSaving(true);
+        setSaveError('');
         // Only what was changed goes out: a value sent back as it came would pin an override over
         // cordis.patch.yml. null drops an override.
         const body = {};
@@ -2100,12 +2131,20 @@ window.__ModuleLoader__.load({
         if (clearKey) body.apiKey = null;
         else if (apiKey.trim() !== '') body.apiKey = apiKey.trim();
         postJson(SETTINGS_ROUTE, body)
+          .catch(() => null)
           .then((res) => {
+            // The composers follow what was saved, also when the drawer is closed by now.
+            if (res?.settingsSaved) void seatLoad();
             if (!alive.current) return;
             setSaving(false);
-            if (res?.ok) onSaved(res);
-          })
-          .catch(() => alive.current && setSaving(false));
+            if (res?.ok) {
+              onSaved(res);
+              return;
+            }
+            // Not saved: the drawer stays open with everything as typed.
+            if (res?.settingsSaved) setInfo(res);
+            setSaveError(!res?.reason ? t('saveNoAnswer') : t(res.settingsSaved ? 'saveKeyFailed' : 'saveFailed', { reason: whyText(t, res.reason) }));
+          });
       };
 
       const catalogName = catalog?.status?.name || info.catalog?.name || 'LiteLLM';
@@ -2160,12 +2199,13 @@ window.__ModuleLoader__.load({
           onClose,
           footer: h(
             'div',
-            { style: { display: 'flex', gap: 8, justifyContent: 'flex-end' } },
+            { style: { display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' } },
+            saveError ? h('div', { role: 'alert', 'data-dsh-images-save-error': true, style: { ...alertStyle, flex: '1 0 100%', boxSizing: 'border-box', marginBottom: 4 } }, saveError) : null,
             h(DrawerButton, { onClick: onClose }, t('cancel')),
             h(DrawerButton, { onClick: save, primary: true, disabled: saving, 'data-dsh-images-save': true }, saving ? '…' : t('save')),
           ),
         },
-        info.problem ? h('div', { style: { fontSize: 12.5, color: C.error, background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #f25a5a) 10%, transparent)', border: `1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #f25a5a) 30%, transparent)`, borderRadius: 9, padding: '8px 11px', lineHeight: 1.5 } }, info.problem) : null,
+        info.problem ? h('div', { style: alertStyle }, info.problem) : null,
 
         sectionTitle(t('secProvider')),
         h(
@@ -3824,6 +3864,14 @@ window.__ModuleLoader__.load({
         settings: 'Settings',
         settingsTitle: 'Image generation',
         saved: 'Settings saved. The next picture uses them.',
+        saveFailed: 'Nothing was saved: {reason}.',
+        saveKeyFailed: 'The API key was not changed: {reason}. The other settings are saved.',
+        saveNoAnswer: 'No answer from Harness, so this may not be saved. Try again.',
+        whyDiskFull: 'the disk is full',
+        whyReadOnly: 'the disk is read-only',
+        whyNoPermission: 'no permission to write there',
+        whyRefused: 'the Harness credential store refused it',
+        whyUnknown: 'unknown error',
         secProvider: 'Connection',
         secModel: 'Model',
         secSaving: 'Saving',
@@ -3947,6 +3995,8 @@ window.__ModuleLoader__.load({
         loadMore: 'Load more',
         empty: 'No images yet. Ask the model for a picture in any conversation — "draw me a poster for…" — and it appears here, newest first.',
         unavailable: 'The gallery is not reachable. Refresh the page, or check the plugin is enabled.',
+        galleryUnsaved: 'The latest changes to the gallery are not saved: {reason}. Images keeps trying; restarting Harness before it succeeds undoes them.',
+        removeFailed: 'Not removed: {reason}.',
         toolProblemTitle: 'The model cannot draw with Images right now',
         toolTaken: 'Another plugin, such as dsh-image-gen, already offers a tool named {tool}, and only one plugin can. The gallery still works. To use Images, disable the other plugin, then run /images on. To use the other one, run /images off.',
         toolRefused: 'Harness refused the tool {tool}: {reason}. The gallery still works.',
@@ -4104,6 +4154,14 @@ window.__ModuleLoader__.load({
         settings: '设置',
         settingsTitle: '生图设置',
         saved: '已保存，下一张图开始生效。',
+        saveFailed: '没有保存：{reason}。',
+        saveKeyFailed: 'API 密钥没有更新：{reason}。其他设置已保存。',
+        saveNoAnswer: 'Harness 没有回应，可能没有保存，请再试一次。',
+        whyDiskFull: '磁盘满了',
+        whyReadOnly: '磁盘是只读的',
+        whyNoPermission: '没有写入权限',
+        whyRefused: 'Harness 凭据库没有接受',
+        whyUnknown: '原因不明',
         secProvider: '连接',
         secModel: '模型',
         secSaving: '保存',
@@ -4227,6 +4285,8 @@ window.__ModuleLoader__.load({
         loadMore: '加载更多',
         empty: '还没有图片。在任何会话里让模型画一张——"给我画一张……的海报"——它就会出现在这里，最新的在前。',
         unavailable: '连不上图库。刷新页面，或确认插件已启用。',
+        galleryUnsaved: '图库最近的改动还没有保存：{reason}。插件会继续重试；在保存成功之前重启 Harness，这些改动会丢失。',
+        removeFailed: '没有移除：{reason}。',
         toolProblemTitle: '模型现在不能用本插件画图',
         toolTaken: '已有别的插件（比如 dsh-image-gen）提供了同名工具 {tool}，同名工具只能有一个。图库照常能用。想用本插件：停用那个插件，再运行 /images on。想用那个插件：运行 /images off。',
         toolRefused: 'Harness 没有接受工具 {tool}：{reason}。图库照常能用。',

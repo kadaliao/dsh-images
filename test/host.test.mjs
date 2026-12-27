@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { afterEach } from 'node:test';
@@ -470,6 +470,40 @@ test('/images off takes the tool away and on brings it back', async () => {
   assert.match(run('').text, /1 image in the gallery/);
 });
 
+test('/images on|off says so when the choice could not be saved', async () => {
+  const h = harness();
+  const run = (line) => h.commands.get('images').handler({ rawInput: line }).text;
+  const file = join(h.home, 'cache', 'images', 'enabled.json');
+  mkdirSync(file, { recursive: true });
+  assert.match(run('off'), /images is off.*could not be saved \(EISDIR\).*until Harness restarts/);
+  assert.equal(h.tools.size, 0, 'it holds for this process');
+  assert.match(run('on'), /images is on.*could not be saved/);
+  assert.equal(h.tools.size, 2);
+  rmdirSync(file);
+  assert.doesNotMatch(run('off'), /could not be saved/);
+  h.unload();
+  assert.equal(harness({ home: h.home }).tools.size, 0);
+});
+
+test('an index that cannot be written fails a removal, not a picture, and the state says why until it can', async () => {
+  const h = harness();
+  const index = join(h.home, 'cache', 'images', 'index.json');
+  const remove = (id) => h.request('/__dsh_images/delete', { method: 'POST', body: { id } });
+  mkdirSync(index, { recursive: true });
+  assert.equal((await h.run({ prompt: 'x' })).ok, true);
+  await settle();
+  assert.equal((await h.request('/__dsh_images/state')).unsaved, 'EISDIR');
+  const [item] = (await h.request('/__dsh_images/list')).items;
+  assert.deepEqual(await remove(item.id), { ok: false, reason: 'EISDIR' });
+  assert.equal((await h.request('/__dsh_images/state')).total, 1);
+  assert.ok((await h.request(item.url)).body.equals(PNG_2x3), 'the picture is still there');
+
+  rmdirSync(index);
+  assert.deepEqual(await remove(item.id), { ok: true });
+  assert.equal('unsaved' in (await h.request('/__dsh_images/state')), false);
+  assert.deepEqual(await remove(item.id), { ok: false, gone: true });
+});
+
 test('another plugin holding generate_image leaves the gallery, the recipes and /images working', async () => {
   const h = harness({ taken: [TOOL_NAME] });
   assert.deepEqual([...h.tools.keys()], [TOOL_NAME], 'image_recipes is not offered alone');
@@ -634,6 +668,73 @@ test('a saved field overrides the row alone: the others follow the row, and null
   assert.deepEqual(s.overrides, []);
   assert.deepEqual([s.values.size, s.values.pricePerImage, s.values.currency], ['1536x1024', 0.5, 'EUR']);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {});
+});
+
+test('settings that cannot be written are refused and nothing changes, the key included', async () => {
+  const h = harness({ config: { model: 'gpt-image-1' } });
+  const post = (body) => h.request('/__dsh_images/settings', { method: 'POST', body });
+  const dir = join(h.home, 'cache', 'images');
+  // A folder where the file goes: it cannot be replaced.
+  mkdirSync(join(dir, 'settings.json'), { recursive: true });
+  const refused = await post({ model: 'gpt-image-2', apiKey: 'sk-new-abcdefgh1234' });
+  assert.deepEqual(refused, { ok: false, reason: 'EISDIR' });
+  let s = await h.request('/__dsh_images/settings');
+  assert.equal(s.values.model, 'gpt-image-1');
+  assert.deepEqual(s.overrides, []);
+  assert.equal(s.storedKey, null);
+  assert.equal(h.vault.size, 0);
+  assert.deepEqual(readdirSync(dir), ['settings.json'], 'no temporary file is left behind');
+
+  // With the way clear, the same request goes through.
+  rmdirSync(join(dir, 'settings.json'));
+  s = await post({ model: 'gpt-image-2', apiKey: 'sk-new-abcdefgh1234' });
+  assert.deepEqual([s.ok, s.values.model, s.storedKey], [true, 'gpt-image-2', '····1234']);
+  assert.deepEqual(readdirSync(dir), ['settings.json']);
+  h.unload();
+  const again = harness({ home: h.home, config: { model: 'gpt-image-1' } });
+  assert.equal((await again.request('/__dsh_images/settings')).values.model, 'gpt-image-2');
+});
+
+test('a key that did not take is reported, with the other settings saved', async () => {
+  const h = harness({ config: { model: 'gpt-image-1' } });
+  const post = (body) => h.request('/__dsh_images/settings', { method: 'POST', body });
+  const keyFile = join(h.home, 'cache', 'images', 'key.json');
+  const credentials = h.ctx.get('credentials');
+  const refuse = async () => {
+    throw new Error('locked: sk-new-abcdefgh5678');
+  };
+  await post({ apiKey: 'sk-old-abcdefgh1234' });
+
+  // The service refuses the new key and still holds the old one, which would hide one in the file.
+  const { set, unset } = credentials;
+  credentials.set = refuse;
+  let s = await post({ currency: 'CNY', apiKey: 'sk-new-abcdefgh5678' });
+  assert.deepEqual([s.ok, s.settingsSaved, s.reason], [false, true, 'refused']);
+  assert.deepEqual([s.values.currency, s.storedKey], ['CNY', '····1234']);
+  assert.equal(JSON.stringify(s).includes('sk-'), false, 'the answer holds no key');
+  assert.equal(existsSync(keyFile), false);
+
+  // It refuses to let go of it, too.
+  credentials.unset = refuse;
+  s = await post({ apiKey: null });
+  assert.deepEqual([s.ok, s.settingsSaved, s.storedKey], [false, true, '····1234']);
+
+  // Holding nothing, it hides nothing: the key goes to a file only the user can read, and out of it again.
+  credentials.unset = unset;
+  assert.equal((await post({ apiKey: null })).ok, true);
+  credentials.unset = refuse;
+  s = await post({ apiKey: 'sk-new-abcdefgh5678' });
+  assert.deepEqual([s.ok, s.storedKey], [true, '····5678']);
+  if (process.platform !== 'win32') assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+  s = await post({ apiKey: null });
+  assert.deepEqual([s.ok, s.storedKey], [true, null]);
+
+  // Neither the service nor the file takes it.
+  mkdirSync(keyFile);
+  s = await post({ currency: 'EUR', apiKey: 'sk-new-abcdefgh5678' });
+  assert.deepEqual([s.ok, s.settingsSaved, s.reason, s.values.currency, s.storedKey], [false, true, 'EISDIR', 'EUR', null]);
+  credentials.set = set;
+  credentials.unset = unset;
 });
 
 test('the composer switches the image model through the settings route, and the state lists what drew here', async () => {

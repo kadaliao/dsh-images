@@ -11,7 +11,7 @@
  * @module @kadaliao/dsh-images
  */
 
-import { chmodSync, closeSync, constants as fsConstants, createReadStream, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, createReadStream, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,7 @@ import { buildEditForm, buildInlineImageBody, buildRequest, dimensionsOf, editsE
 import { costFromList, estimateCost, familyOf, knownFamily, looksLikeImageModel, providerPerImage, totalsOf, PRICE_LIST_DATE } from './lib/pricing.mjs';
 import { catalogNames, catalogPerImage, createCatalog, lookupCatalog } from './lib/catalog.mjs';
 import { createStore, newId } from './lib/store.mjs';
+import { writeFailure, writeJsonFile } from './lib/files.mjs';
 import { GIF_FAMILIES, LAYOUTS, frameDelay, gifCapable, layoutFor, sheetPrompt, sheetToGif } from './lib/animate.mjs';
 import { CATEGORIES, PNG_KEYWORD, encodeRecipe, normalizeRecipe, parseRecipeText, pick, portable, recipeFromImage, recipeInPng, renderPrompt, searchRecipes, shareText, withPngText } from './lib/recipes.mjs';
 import { COMMUNITY_REPO, createLibrary, parseRef, readHead } from './lib/library.mjs';
@@ -293,7 +294,8 @@ export function hintOf(key) {
 
 /**
  * The stored API key: in the Harness credentials service when one is mounted,
- * else a file only the user can read. The value never leaves the host.
+ * else a file only the user can read. The value never leaves the host. `write`
+ * throws when the change did not take.
  */
 export function keyStore(ctx, dir) {
   const file = join(dir, 'key.json');
@@ -326,20 +328,25 @@ export function keyStore(ctx, dir) {
     async write(value) {
       const key = String(value ?? '').trim();
       const c = credentials();
+      let refused;
       if (key === '') {
         if (c) {
           for (const name of ['unset', 'delete', 'remove']) {
             if (typeof c[name] === 'function') {
               try {
                 await c[name](KEY_REF);
+                refused = undefined;
                 break;
-              } catch {
+              } catch (error) {
                 // Try the next spelling.
+                refused = error;
               }
             }
           }
         }
         rmSync(file, { force: true });
+        // It may refuse because there is nothing to remove; a key that is still there is a failure.
+        if (refused !== undefined && (await this.read()) !== '') throw refused;
         return;
       }
       if (c) {
@@ -347,16 +354,16 @@ export function keyStore(ctx, dir) {
           await c.set(KEY_REF, key);
           rmSync(file, { force: true });
           return;
-        } catch {
+        } catch (error) {
           // The file below.
+          refused = error;
         }
       }
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(file, JSON.stringify({ key }), { encoding: 'utf8', mode: 0o600 });
-      try {
-        chmodSync(file, 0o600);
-      } catch {
-        // Best effort on a filesystem without modes.
+      writeJsonFile(file, { key }, { mode: 0o600 });
+      // The service is read first: an old key it still holds would hide the one in the file.
+      if (refused !== undefined && (await this.read()) !== key) {
+        rmSync(file, { force: true });
+        throw refused;
       }
     },
   };
@@ -1184,21 +1191,21 @@ export function apply(ctx, config) {
           const arg = String(invocation.rawInput ?? '').trim().toLowerCase();
           if (arg === 'on' || arg === 'off') {
             runtime.enabled = arg === 'on';
+            let unsaved = '';
             try {
-              mkdirSync(dir, { recursive: true });
-              writeFileSync(enabledFile, JSON.stringify({ enabled: runtime.enabled }), 'utf8');
-            } catch {
+              writeJsonFile(enabledFile, { enabled: runtime.enabled });
+            } catch (error) {
               // The toggle still applies to this process.
+              unsaved = ` This could not be saved (${writeFailure(error)}), so it lasts only until Harness restarts.`;
             }
             if (runtime.enabled) mountTool();
             else unmountTool();
-            if (runtime.toolProblem) return { kind: 'success', text: toolProblemText() };
-            return {
-              kind: 'success',
-              text: runtime.enabled
+            const now = runtime.toolProblem
+              ? toolProblemText()
+              : runtime.enabled
                 ? `images is on: the model can call ${TOOL_NAME}${runtime.settings.model ? ` (${runtime.settings.model})` : ' once a model is configured'}.`
-                : `images is off: ${TOOL_NAME} is no longer offered to the model.`,
-            };
+                : `images is off: ${TOOL_NAME} is no longer offered to the model.`;
+            return { kind: 'success', text: now + unsaved };
           }
           const n = store.size();
           const count = n === 0 ? 'No images yet. Ask the model to draw something.' : `${n} image${n > 1 ? 's' : ''} in the gallery. Open the Images panel from the sidebar.`;
@@ -1219,6 +1226,7 @@ export function apply(ctx, config) {
         handler: (_req, res) =>
           serveJson(res, () => {
             const items = store.list({ limit: 100_000 }).items;
+            const unsaved = store.unsaved();
             return {
               enabled: runtime.enabled,
               // On, but the registry refused the tools: `{tool, taken, reason}`.
@@ -1231,6 +1239,8 @@ export function apply(ctx, config) {
               used: usedModels(items),
               total: store.size(),
               totals: totalsOf(items),
+              // Why the gallery's latest changes would not survive a restart, while that is so.
+              ...(unsaved ? { unsaved: writeFailure(unsaved) } : {}),
             };
           }),
       }),
@@ -1375,14 +1385,21 @@ export function apply(ctx, config) {
                 if (typeof value === 'boolean') next[key] = value;
               } else next[key] = String(value).trim();
             }
-            if ('apiKey' in body) await keys.write(body.apiKey === null ? '' : String(body.apiKey));
+            // The file first: when it cannot be written, nothing changes here and the key is left alone.
+            try {
+              writeJsonFile(settingsFile, next, { space: 2 });
+            } catch (error) {
+              return { ok: false, reason: writeFailure(error) };
+            }
             runtime.saved = next;
             runtime.settings = mergeSettings(base, next);
-            try {
-              mkdirSync(dir, { recursive: true });
-              writeFileSync(settingsFile, JSON.stringify(next, null, 2), 'utf8');
-            } catch {
-              // The change still applies to this process.
+            if ('apiKey' in body) {
+              try {
+                await keys.write(body.apiKey === null ? '' : String(body.apiKey));
+              } catch (error) {
+                // Without a code it is the credentials service's error, not the file's.
+                return { ok: false, settingsSaved: true, reason: error?.code ? writeFailure(error) : 'refused', ...(await describeSettings()) };
+              }
             }
             return { ok: true, ...(await describeSettings()) };
           });
@@ -1435,7 +1452,15 @@ export function apply(ctx, config) {
       webServer.register({
         kind: 'exact',
         path: DELETE_ROUTE,
-        handler: (req, res) => postJson(req, res, (body) => ({ ok: store.remove(String(body.id ?? '')) })),
+        handler: (req, res) =>
+          postJson(req, res, (body) => {
+            try {
+              // `gone`: there was nothing to remove, as when another window already did.
+              return store.remove(String(body.id ?? '')) ? { ok: true } : { ok: false, gone: true };
+            } catch (error) {
+              return { ok: false, reason: writeFailure(error) };
+            }
+          }),
       }),
     );
     /** POST `{title}`: the Images workspace, made and registered when missing. */

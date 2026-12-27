@@ -50,8 +50,12 @@ test('a picture one store removed is not written back by the other', () => {
   assert.deepEqual(onDisk(dir), ['y', 'z']);
   assert.deepEqual(listed(b), ['y', 'z']);
 
-  // Removed, but the other store writes first.
+  // Removed while the index is locked, and the other store writes first.
+  const lock = join(dir, 'index.lock');
+  writeFileSync(lock, 'someone else');
   assert.equal(a.remove('y'), true);
+  assert.equal(a.unsaved(), null, 'waiting for the lock is not a failure');
+  rmSync(lock);
   draw(b, 'w', 4);
   b.flush();
   assert.deepEqual(listed(a), ['z', 'w'], 'a removal still to be written holds against the index');
@@ -162,6 +166,46 @@ test('a write that fails keeps the change and tries again', async () => {
   assert.deepEqual(onDisk(dir), ['kept']);
 });
 
+test('a picture loses its files only once the index has let go of it; a removal that cannot be written is undone', () => {
+  const dir = newDir();
+  const index = join(dir, 'index.json');
+  const store = createStore(dir);
+  const old = draw(store, 'old', 1);
+  store.flush();
+  const text = readFileSync(index, 'utf8');
+  const fresh = draw(store, 'fresh', 2);
+
+  // A folder where the index goes: the row stays, with its file, whether it was written yet or not.
+  rmSync(index);
+  mkdirSync(index);
+  assert.throws(() => store.remove('old'), { code: 'EISDIR' });
+  assert.throws(() => store.remove('fresh'), { code: 'EISDIR' });
+  assert.deepEqual(listed(store), ['old', 'fresh']);
+  assert.equal(existsSync(old.file) && existsSync(fresh.file), true);
+  assert.equal(store.unsaved()?.code, 'EISDIR', 'the new picture is still to be written');
+
+  rmdirSync(index);
+  writeFileSync(index, text);
+  store.flush();
+  assert.equal(store.unsaved(), null);
+  assert.deepEqual(onDisk(dir), ['old', 'fresh']);
+
+  // Written at once, files last; with the index locked, both wait.
+  assert.equal(store.remove('old'), true);
+  assert.deepEqual(onDisk(dir), ['fresh']);
+  assert.equal(existsSync(old.file), false);
+  const lock = join(dir, 'index.lock');
+  writeFileSync(lock, 'someone else');
+  assert.equal(store.remove('fresh'), true);
+  assert.deepEqual(listed(store), []);
+  assert.equal(existsSync(fresh.file), true);
+  rmSync(lock);
+  store.flush();
+  assert.deepEqual(onDisk(dir), []);
+  assert.equal(existsSync(fresh.file), false);
+  assert.equal(store.remove('fresh'), false);
+});
+
 test('a picture past the limit loses its file only once the index has let go of it', () => {
   const dir = newDir();
   const store = createStore(dir, { keep: 2 });
@@ -184,9 +228,10 @@ test('an index replaced within the same millisecond is still read again', () => 
   const { atime, mtime } = statSync(file);
   utimesSync(file, atime, mtime);
   assert.deepEqual(listed(b), ['one']);
-  a.remove('one');
+  // One write for both: a second one could be given the first index's inode again (ext4 does that),
+  // and with the time set back nothing would tell the two apart.
   a.add({ id: 'two', createdAt: 1 });
-  a.flush();
+  a.remove('one');
   utimesSync(file, atime, mtime);
   assert.deepEqual(listed(b), ['two']);
 });
