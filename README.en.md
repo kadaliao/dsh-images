@@ -372,6 +372,9 @@ that bills differently (a subscription, a markup) will differ.
   Client half; refresh once more after installing or updating.
 - **The Images panel is empty though pictures were made** — the gallery lives under
   `~/.dsh/cache/images/`; it is per DSH home, so a different `DSH_HOME` has a different gallery.
+  The gallery's index, `index.json`, may also be damaged and unreadable. The plugin does not write
+  over it: the next write first renames it to `index.json.corrupt-<time>` in the same folder, then
+  starts a new index. The image files are still in `files/`.
 
 ## How it works
 
