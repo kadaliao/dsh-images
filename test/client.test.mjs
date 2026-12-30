@@ -803,6 +803,55 @@ test('the window can be moved by the top of the panel, in both tabs and while lo
   }
 });
 
+test('what opens over the top of the panel takes its clicks back from the window drag: the viewer, a picture\'s menu, the drawers', async () => {
+  // The desktop app drops every pointer event inside a drag region, whatever is stacked above it. Only an element later
+  // in the document that says `no-drag` cuts its own box out of the region, so each full-window layer has to say it, and
+  // has to hang on document.body.
+  const createPortal = (node, container) => ({ type: 'portal', props: { container }, children: [node] });
+  const { exports, hooks } = await loadClient({ modules: { 'react-dom': { createPortal } } });
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const item = { id: 'a', url: '/__dsh_images/file/a', mediaType: 'image/png', width: 1024, height: 1024, prompt: 'first', model: 'gpt-image-1', createdAt: Date.now() };
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ items: [item], hasMore: false, total: 1 }) });
+  const body = { style: {} };
+  globalThis.document = { body, addEventListener() {}, removeEventListener() {} };
+  const button = (tree, label) => findAll(tree, (n) => n.props['aria-label'] === label)[0];
+  const layers = {
+    'data-dsh-images-lightbox': (tree) => findAll(tree, (n) => n.props['data-dsh-images-tile'] === 'a').flatMap((tile) => findAll(tile, (n) => n.props.role === 'button'))[0].props.onClick(),
+    'data-dsh-images-context-layer': (tree) => button(tree, 'More').props.onClick({ stopPropagation() {}, preventDefault() {}, currentTarget: { getBoundingClientRect: () => ({ right: 100, top: 100, bottom: 128 }) } }),
+    'data-dsh-images-drawer': (tree) => findAll(tree, (n) => n.props['data-dsh-images-settings-button'])[0].props.onClick(),
+  };
+  try {
+    for (const [name, open] of Object.entries(layers)) {
+      hooks.reset();
+      panel({});
+      await flush();
+      const render = () => {
+        hooks.rewind();
+        return panel({});
+      };
+      const closed = render();
+      assert.equal(findAll(closed, (n) => n.props[name]).length, 0, `${name} starts closed`);
+      open(closed);
+      const tree = render();
+      const [portal] = findAll(tree, (n) => n.type === 'portal' && n.children[0].props[name]);
+      assert.ok(portal, `${name} is open`);
+      assert.equal(portal.props.container, body);
+      const { style } = portal.children[0].props;
+      assert.equal(style.position, 'fixed');
+      assert.equal(style.inset, 0, `${name} covers the window`);
+      assert.equal(style.WebkitAppRegion, 'no-drag', name);
+      // The row under it keeps moving the window once the layer is gone.
+      assert.equal(findAll(tree, (n) => n.props['data-window-drag']).length, 1);
+      hooks.runCleanups();
+    }
+  } finally {
+    hooks.runCleanups();
+    delete globalThis.document;
+  }
+});
+
 test('a generate_image result gets its own row at turn level, outside the process fold', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();

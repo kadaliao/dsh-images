@@ -214,6 +214,14 @@ window.__ModuleLoader__.load({
     const portal = (node) => (ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined' ? ReactDOM.createPortal(node, document.body) : node);
 
     /**
+     * For every layer that covers the window. The desktop app moves the window by the
+     * panel's top row and drops all clicks in that rectangle, whatever is stacked over
+     * it: z-index does not count. A layer on document.body comes later in the document
+     * than the row, so saying `no-drag` takes its own box back out. Browsers ignore it.
+     */
+    const NO_WINDOW_DRAG = { WebkitAppRegion: 'no-drag' };
+
+    /**
      * The menu of a picture: `{shown, open(e), openUnder(e), close, node(items)}`.
      * `open` puts it at the pointer, for a right-click; `openUnder` under the button
      * that was clicked, right edges in line. It hangs on document.body, since a tile
@@ -265,7 +273,7 @@ window.__ModuleLoader__.load({
         return portal(
           h(
             'div',
-            { 'data-dsh-images-context-layer': true, onClick: dismiss, onContextMenu: dismiss, onMouseDown: (e) => e.stopPropagation(), style: { position: 'fixed', inset: 0, zIndex: 2100 } },
+            { 'data-dsh-images-context-layer': true, onClick: dismiss, onContextMenu: dismiss, onMouseDown: (e) => e.stopPropagation(), style: { ...NO_WINDOW_DRAG, position: 'fixed', inset: 0, zIndex: 2100 } },
             h(
               'div',
               {
@@ -696,7 +704,7 @@ window.__ModuleLoader__.load({
           'aria-label': t('viewer'),
           'data-dsh-images-lightbox': true,
           onClick: onClose,
-          style: { position: 'fixed', inset: 0, zIndex: 2000, background: 'rgba(0,0,0,.86)', display: 'flex', flexDirection: 'row', color: '#fff' },
+          style: { ...NO_WINDOW_DRAG, position: 'fixed', inset: 0, zIndex: 2000, background: 'rgba(0,0,0,.86)', display: 'flex', flexDirection: 'row', color: '#fff' },
         },
         h(
           'div',
@@ -2352,7 +2360,7 @@ window.__ModuleLoader__.load({
     function DrawerFrame({ t, onClose, footer, children, title, width = 420 }) {
       const node = h(
         'div',
-        { 'data-dsh-images-drawer': true, style: { position: 'fixed', inset: 0, zIndex: 1500, display: 'flex', justifyContent: 'flex-end' } },
+        { 'data-dsh-images-drawer': true, style: { ...NO_WINDOW_DRAG, position: 'fixed', inset: 0, zIndex: 1500, display: 'flex', justifyContent: 'flex-end' } },
         h('style', null, '@keyframes dsh-images-slide{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}@keyframes dsh-images-fade{from{opacity:0}to{opacity:1}}'),
         h('div', { onClick: onClose, style: { position: 'absolute', inset: 0, background: 'rgba(0,0,0,.28)', animation: 'dsh-images-fade .18s ease-out' } }),
         h(
